@@ -122,6 +122,20 @@ export function getOverdueVehicles(
     .filter((status) => status.isOverdue);
 }
 
+/** The calibration date of a car stays with it when the car gets another plate. If that plate has one too, the later one counts. */
+export function renameCalibratedVehicle(from: string, to: string): void {
+  try {
+    const [fromKey, toKey] = [from, to].map(reg => `${STORAGE_KEY_CALIBRATION_PREFIX}${reg.toUpperCase()}`);
+    const [moved, known] = [fromKey, toKey].map(key => localStorage.getItem(key));
+    if (!moved) return;
+    const dateOf = (text: string) => Date.parse(JSON.parse(text).lastCalibrationDate) || 0;
+    if (!known || dateOf(known) < dateOf(moved)) localStorage.setItem(toKey, moved);
+    localStorage.removeItem(fromKey);
+  } catch (e) {
+    console.warn('Failed to move the calibration date', e);
+  }
+}
+
 /**
  * Saves a completed calibration event into localStorage
  */

@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { dialog, expect, test, trip } from './app';
+import { dialog, expect, runningTrip, test, trip } from './app';
 
 const camera = { easylog_tracking_mode: 'camera' };
 const photo = {
@@ -110,4 +110,18 @@ test('a typed reading with a decimal starts the trip at that reading', async ({ 
   await page.getByRole('button', { name: /Confirm Reading/ }).click();
   await expect.poll(async () => (await app.stored('easylog_active_trip'))?.start.value).toBe(45210);
   await expect(page.getByText(/missed trip/i)).toHaveCount(0);
+});
+
+test('a car that is added at the end of a trip gets the trip, and what the driver typed stays', async ({ page, open }) => {
+  const app = await open({ storage: { ...camera, easylog_active_trip: runningTrip('a1', { trackingMode: 'camera' }) } });
+  await page.getByRole('button', { name: /End Trip/ }).first().click();
+  await page.getByRole('button', { name: /Enter Odometer Reading Manually/ }).click();
+  await reading(page).fill('45225');
+  await dialog(page).getByPlaceholder('Enter client name...').fill('Smith & Co');
+  await dialog(page).getByRole('combobox').selectOption('__NEW__');
+  await dialog(page).getByPlaceholder('Enter Registration').fill('new777');
+  await dialog(page).locator('button:has(svg.lucide-check)').first().click();
+  await expect(dialog(page).getByRole('combobox')).toHaveValue('NEW777');
+  await page.getByRole('button', { name: /Confirm Reading/ }).click();
+  await expect.poll(async () => (await app.stored('easylog_trips'))[0]).toMatchObject({ id: 'a1', registrationNumber: 'NEW777', clientName: 'Smith & Co', distance: 15 });
 });

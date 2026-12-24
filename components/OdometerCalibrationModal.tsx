@@ -76,7 +76,7 @@ export const OdometerCalibrationModal: React.FC<OdometerCalibrationModalProps> =
       setShowAtoGuide(false);
       setShowPhotoZoom(false);
     }
-  }, [isOpen, initialVehicle, vehicles]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

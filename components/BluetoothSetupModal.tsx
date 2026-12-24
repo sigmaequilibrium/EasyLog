@@ -196,7 +196,7 @@ export const BluetoothSetupModal: React.FC<BluetoothSetupModalProps> = ({
     };
   }, []);
 
-  // Synchronize when modal opens
+  // Synchronize when modal opens, and only then: a car that is added here must stay selected
   useEffect(() => {
     if (isOpen) {
       const initialVeh = config.vehicleReg || (vehicles.length > 0 ? vehicles[0] : '');
@@ -217,7 +217,7 @@ export const BluetoothSetupModal: React.FC<BluetoothSetupModalProps> = ({
         }]);
       }
     }
-  }, [isOpen, config, vehicles]);
+  }, [isOpen]);
 
   // Ensure every vehicle in localVehicles has at least an entry in mappings for display
   const allVehicleAllocations = useMemo(() => {

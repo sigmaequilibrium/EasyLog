@@ -179,6 +179,16 @@ export function saveBluetoothConfig(config: BluetoothConfig): void {
   }
 }
 
+/** The Bluetooth device of a car stays with it when the car gets another plate. */
+export function renameBluetoothVehicle(from: string, to: string): void {
+  const config = getStoredBluetoothConfig();
+  const isCar = ({ vehicleReg }: { vehicleReg: string }) => vehicleReg?.toUpperCase() === from.toUpperCase();
+  const rename = <T extends { vehicleReg: string }>(entry: T): T => (isCar(entry) ? { ...entry, vehicleReg: to } : entry);
+  if ([config, ...(config.vehicleMappings ?? [])].some(isCar)) {
+    saveBluetoothConfig({ ...rename(config), vehicleMappings: config.vehicleMappings?.map(rename) });
+  }
+}
+
 /** The type that the driver has set for the trips of a car. */
 export function getTripTypeForVehicle(vehicle: string, config: BluetoothConfig): 'work' | 'personal' {
   const mapping = config.vehicleMappings?.find(({ vehicleReg }) => vehicleReg?.toUpperCase() === vehicle.toUpperCase());

@@ -221,7 +221,7 @@ export const TripEditor: React.FC<TripEditorProps> = ({
       setIsReLookingUpStart(false);
       setIsReLookingUpEnd(false);
     }
-  }, [isOpen, initialTrip, vehicles]);
+  }, [isOpen, initialTrip]);
 
   const chooseType = (type: 'work' | 'personal') => {
     setTripType(type);

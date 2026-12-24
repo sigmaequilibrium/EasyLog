@@ -16,8 +16,8 @@ import { OdometerCalibrationModal } from './components/OdometerCalibrationModal'
 import { CalibrationReminderBanner } from './components/CalibrationReminderBanner';
 import { ConfirmDialog, Question } from './components/ConfirmDialog';
 import { keepScreenOn, reverseGeocode, playTripStartTone, playTripEndTone, triggerHaptic, startBackgroundGpsKeepAlive, stopBackgroundGpsKeepAlive } from './services/gpsService';
-import { getStoredBluetoothConfig, saveBluetoothConfig, STORAGE_KEY_PASSENGER_MODE, syncWithNativeAndroidBridge, getTripTypeForVehicle, getVehicleForBluetoothDevice, STORAGE_KEY_BT_CONFIG } from './services/bluetoothService';
-import { getVehicleCalibrationStatus, getOverdueVehicles } from './services/odometerCalibrationService';
+import { getStoredBluetoothConfig, saveBluetoothConfig, STORAGE_KEY_PASSENGER_MODE, syncWithNativeAndroidBridge, getTripTypeForVehicle, getVehicleForBluetoothDevice, STORAGE_KEY_BT_CONFIG, renameBluetoothVehicle } from './services/bluetoothService';
+import { getVehicleCalibrationStatus, getOverdueVehicles, renameCalibratedVehicle } from './services/odometerCalibrationService';
 import { sendCalibrationReminderNotification } from './services/pushNotificationService';
 import { classifyTrip, evaluateTripPurpose, getStoredHomeWorkConfig } from './services/locationConfigService';
 import { CarFront, Play, Square, Briefcase, Settings as SettingsIcon, X, CheckCircle2, User, ExternalLink, AlertCircle, AlertTriangle, Zap, ArrowRight, CornerDownRight, HardDrive, Navigation, Camera, Bluetooth, Shield, UserX, Radio, Map, BookOpen, Info, FileCheck, Clock, Gauge } from 'lucide-react';
@@ -856,23 +856,51 @@ export default function App() {
     setVehicles(prev => (prev.includes(upperReg) ? prev : [...prev, upperReg].sort()));
   };
 
+  const tripsOfVehicle = (reg: string): number =>
+    [...trips, activeTrip].filter(trip => trip?.registrationNumber?.toUpperCase() === reg).length;
+
   const handleDeleteVehicle = (reg: string) => {
+    const count = tripsOfVehicle(reg);
+    if (count > 0) {
+      showNotification(`${reg} has ${countTrips(count)} in your logbook, so it cannot be removed.`, 'error');
+      return;
+    }
     setVehicles(prev => prev.filter(v => v !== reg));
   };
 
   const handleEditVehicle = (oldReg: string, newReg: string) => {
-    const upperOld = oldReg.toUpperCase();
-    const upperNew = newReg.toUpperCase();
-    
-    // Cascade update to history and active trip
-    const rename = (trip: Trip): Trip => (trip.registrationNumber === upperOld ? { ...trip, registrationNumber: upperNew } : trip);
-    const isSaved = saveChange(({ trips, activeTrip }) => ({
-      trips: trips.some(trip => trip.registrationNumber === upperOld) ? trips.map(rename) : trips,
-      activeTrip: activeTrip && rename(activeTrip)
-    }));
+    const from = oldReg.toUpperCase();
+    const to = newReg.trim().toUpperCase();
+    if (!to || to === from) return;
+    if (tripsOfVehicle(from) === 0 || tripsOfVehicle(to) === 0) {
+      renameVehicle(from, to, 'after');
+      return;
+    }
+    setQuestion({
+      title: `Put ${from} and ${to} together?`,
+      lines: [
+        `${to} has trips already. Afterwards both cars share one log, and the app cannot tell their trips apart.`,
+        'A snapshot of your trips is kept first.'
+      ],
+      choices: [{ label: 'Put them together', onChoose: () => renameVehicle(from, to, 'before'), isDanger: true }]
+    });
+  };
 
-    // Update list
-    if (isSaved) setVehicles(prev => prev.map(v => v === upperOld ? upperNew : v).sort());
+  /** Everything that belongs to a car goes with it to the new plate: trips, Bluetooth device and calibration date. */
+  const renameVehicle = (from: string, to: string, snapshot: 'after' | 'before') => {
+    const isCar = (trip: Trip) => trip.registrationNumber?.toUpperCase() === from;
+    const rename = (trip: Trip): Trip => (isCar(trip) ? { ...trip, registrationNumber: to } : trip);
+    const isSaved = saveChange(({ trips, activeTrip }) => ({
+      trips: trips.some(isCar) ? trips.map(rename) : trips,
+      activeTrip: activeTrip && rename(activeTrip)
+    }), snapshot);
+    if (!isSaved) return;
+
+    renameBluetoothVehicle(from, to);
+    renameCalibratedVehicle(from, to);
+    settingsChanged();
+    setVehicles(prev => Array.from(new Set(prev.map(v => (v === from ? to : v)))).sort());
+    if (filterRego === from) setFilterRego(to);
   };
 
   // Backup Folder Logic

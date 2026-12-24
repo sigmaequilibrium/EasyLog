@@ -150,7 +150,7 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
   const [clientName, setClientName] = useState<string>(initialData?.clientName || '');
   const [tripType, setTripType] = useState<'work' | 'personal'>(initialData?.tripType || 'work');
   const [selectedVehicle, setSelectedVehicle] = useState<string>(
-    propSelectedVehicle || initialData?.registrationNumber || (vehicles.length > 0 ? vehicles[0] : '')
+    propSelectedVehicle || (initialData ? initialData.registrationNumber || '' : vehicles[0] ?? '')
   );
   const [error, setError] = useState<string | null>(null);
   const [isManualEntry, setIsManualEntry] = useState(false);
@@ -442,19 +442,10 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
     };
   }, [previewUrl, scannedValue, error, isProcessing]);
 
-  // Initialize vehicle info
+  // The first car can be added while the scanner is open
   useEffect(() => {
-    if (mode === 'end' && initialData) {
-      setClientName(initialData.clientName || '');
-      setNotes(initialData.notes || '');
-      setTripType(initialData.tripType || 'work');
-      setSelectedVehicle(initialData.registrationNumber || '');
-    } else if (mode === 'start' && vehicles.length === 1) {
-      setSelectedVehicle(vehicles[0]);
-    } else if (vehicles.length > 0 && !selectedVehicle) {
-      setSelectedVehicle(vehicles[0]);
-    }
-  }, [mode, initialData, vehicles]);
+    if (mode === 'start' && !selectedVehicle && vehicles.length > 0) setSelectedVehicle(vehicles[0]);
+  }, [vehicles]);
 
   // AI Odometer Extraction
   const analyzeImage = async (dataUrl: string) => {
