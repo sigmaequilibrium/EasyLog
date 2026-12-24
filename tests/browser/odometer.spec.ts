@@ -28,11 +28,11 @@ test.describe('a camera that takes a while to open', () => {
     await page.addInitScript(() => {
       const devices = navigator.mediaDevices;
       const open = devices.getUserMedia.bind(devices);
-      const test = ((window as any).testCamera = { waiting: [] as (() => void)[], tracks: [] as MediaStreamTrack[] });
+      const slow = ((window as any).testCamera = { waiting: [] as (() => void)[], tracks: [] as MediaStreamTrack[] });
       devices.getUserMedia = async (wish) => {
-        await new Promise<void>((resolve) => test.waiting.push(resolve));
+        await new Promise<void>((resolve) => slow.waiting.push(resolve));
         const stream = await open(wish);
-        test.tracks.push(...stream.getTracks());
+        slow.tracks.push(...stream.getTracks());
         return stream;
       };
     });

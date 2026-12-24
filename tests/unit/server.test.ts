@@ -48,10 +48,13 @@ describe('with a key in the .env file', () => {
 
   test('a second server on the same port says so and fails', async () => {
     const second = new TestServer();
-    await second.start();
-    assert.equal(second.exitCode, 1);
-    assert.match(second.output, new RegExp(`Could not listen on port ${PORT}: .*EADDRINUSE`));
-    await second.stop();
+    try {
+      await second.start();
+      assert.equal(second.exitCode, 1);
+      assert.match(second.output, new RegExp(`Could not listen on port ${PORT}: .*EADDRINUSE`));
+    } finally {
+      await second.stop();
+    }
   });
 });
 
