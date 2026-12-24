@@ -23,6 +23,7 @@ export interface Trip {
   notes?: string;
   clientName?: string;
   tripType?: 'work' | 'personal';
+  isTypeChosen?: boolean; // The driver picked the type by hand. The app never changes it then.
   registrationNumber?: string;
   trackingMode?: 'camera' | 'gps';
   startLocation?: LocationPoint;

@@ -1,6 +1,7 @@
 import express from "express";
 import path from "path";
 import { GoogleGenAI, Type } from "@google/genai";
+import { shortState } from "./services/states";
 
 // Read .env (see .env.example). Variables that are already set win.
 try {
@@ -92,7 +93,7 @@ async function startServer() {
         if (a) {
           const street = a.Address || '';
           const neighborhood = a.Neighborhood || a.District || a.City || '';
-          const state = a.RegionAbbr || (a.Region ? a.Region.substring(0, 3).toUpperCase() : '');
+          const state = a.RegionAbbr || shortState(a.Region);
 
           let formatted = '';
           if (street && neighborhood) {
@@ -142,7 +143,7 @@ async function startServer() {
           const road = addr.road || addr.street || addr.residential || addr.pedestrian || addr.highway || '';
           const streetPart = houseNumber && road ? `${houseNumber} ${road}` : (road || houseNumber);
           const suburbOrCity = addr.suburb || addr.neighbourhood || addr.city_district || addr.town || addr.village || addr.city || addr.municipality || '';
-          const state = addr.state_code || (addr.state ? addr.state.substring(0, 3).toUpperCase() : '');
+          const state = addr.state_code || shortState(addr.state);
 
           if (streetPart && suburbOrCity) {
             formatted = state ? `${streetPart}, ${suburbOrCity} ${state}` : `${streetPart}, ${suburbOrCity}`;
@@ -190,7 +191,7 @@ async function startServer() {
           const street = feature.street || feature.name || '';
           const streetPart = hNumber && street ? `${hNumber} ${street}` : (street || hNumber);
           const cityOrDistrict = feature.district || feature.locality || feature.city || '';
-          const state = feature.state ? feature.state.substring(0, 3).toUpperCase() : '';
+          const state = shortState(feature.state);
 
           let formatted = '';
           if (streetPart && cityOrDistrict) {
@@ -223,7 +224,7 @@ async function startServer() {
       if (bdcResponse.ok) {
         const bdc = await bdcResponse.json();
         const locality = bdc.locality || bdc.city || '';
-        const principalSubdiv = bdc.principalSubdivision ? bdc.principalSubdivision.substring(0, 3).toUpperCase() : '';
+        const principalSubdiv = shortState(bdc.principalSubdivision);
         
         // Find road from informative or administrative layers
         const roadInfo = bdc.localityInfo?.informative?.find(
@@ -287,7 +288,7 @@ async function startServer() {
           const road = addr.road || addr.street || addr.pedestrian || addr.suburb || '';
           const streetPart = houseNumber && road ? `${houseNumber} ${road}` : road;
           const suburbOrCity = addr.suburb || addr.city || addr.town || addr.village || '';
-          const state = addr.state ? addr.state.substring(0, 3).toUpperCase() : '';
+          const state = shortState(addr.state);
           
           let formatted = '';
           if (streetPart && suburbOrCity) {

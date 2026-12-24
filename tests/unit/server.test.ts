@@ -1,5 +1,6 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { STATE_ANSWERS } from '../support/address-services';
 import { PORT, TestServer } from '../support/server';
 
 const TRIP = {
@@ -68,6 +69,13 @@ describe('without a .env file', () => {
     const answer = await server.post('/api/predict-trip-tag', TRIP);
     assert.equal(answer.status, 503);
     assert.deepEqual(JSON.parse(answer.body), { error: 'Prediction unavailable' });
+  });
+
+  test('an address has the short form of its state, whichever service answers', async () => {
+    for (const [i, { host, answer, address }] of STATE_ANSWERS.entries()) {
+      server.answers({ [host]: answer });
+      assert.equal((await server.get(`/api/reverse-geocode?lat=${-33.1 - i}&lon=151`)).address, address, host);
+    }
   });
 
   test('requests without a body get a JSON error', async () => {

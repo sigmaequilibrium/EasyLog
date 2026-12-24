@@ -1,4 +1,5 @@
-import { HomeWorkConfig, SavedLocation, LocationPoint } from '../types';
+import { HomeWorkConfig, SavedLocation, LocationPoint, Trip } from '../types';
+import { isSameAddress } from './addressMatch';
 
 export const STORAGE_KEY_HOME_WORK = 'easylog_home_work_config';
 export const LEGACY_STORAGE_KEY_HOME_WORK = 'snaplog_home_work_config';
@@ -124,8 +125,15 @@ export function calculateDistanceMeters(
   return R * c;
 }
 
+const hasCoordinates = <T extends { latitude: number | null; longitude: number | null }>(place: T): place is T & { latitude: number; longitude: number } =>
+  !!place.latitude && !!place.longitude;
+
+const HOME_WORDS = ['home', 'my home', 'residence'];
+const WORK_WORDS = ['work', 'office', 'the office', 'workplace', 'hq'];
+
 /**
- * Checks whether a given location point (coordinates or address text) matches a saved location
+ * Checks whether a given location point (coordinates or address text) matches a saved location.
+ * With coordinates on both sides the distance decides. Otherwise the addresses have to name the same house.
  */
 export function isLocationMatch(
   point?: LocationPoint | null,
@@ -133,96 +141,18 @@ export function isLocationMatch(
 ): boolean {
   if (!point || !target) return false;
 
-  // 1. Geofence radius check (highest precision)
-  if (
-    typeof point.latitude === 'number' &&
-    typeof point.longitude === 'number' &&
-    point.latitude !== 0 &&
-    point.longitude !== 0 &&
-    typeof target.latitude === 'number' &&
-    typeof target.longitude === 'number' &&
-    target.latitude !== 0 &&
-    target.longitude !== 0
-  ) {
-    const distMeters = calculateDistanceMeters(
-      point.latitude,
-      point.longitude,
-      target.latitude,
-      target.longitude
-    );
+  // Only a driver writes just "Home" or "Office" as an address. Many streets and suburbs contain these words.
+  const address = point.address?.trim().toLowerCase() ?? '';
+  const name = target.name?.trim().toLowerCase() || 'home';
+  if (address === name) return true;
+  if (name.includes('home') && HOME_WORDS.includes(address)) return true;
+  if ((name.includes('work') || name.includes('office')) && WORK_WORDS.includes(address)) return true;
+
+  if (hasCoordinates(point) && hasCoordinates(target)) {
     const threshold = target.radiusMeters || 300; // Generous 300m GPS geofence threshold
-    if (distMeters <= threshold) {
-      return true;
-    }
+    return calculateDistanceMeters(point.latitude, point.longitude, target.latitude, target.longitude) <= threshold;
   }
-
-  // Helper to normalize street and road names
-  const normalizeAddress = (str: string) => {
-    return str
-      .toLowerCase()
-      .replace(/\bstreet\b/g, 'st')
-      .replace(/\broad\b/g, 'rd')
-      .replace(/\bavenue\b/g, 'ave')
-      .replace(/\bdrive\b/g, 'dr')
-      .replace(/\bboulevard\b/g, 'blvd')
-      .replace(/\bcourt\b/g, 'ct')
-      .replace(/\blane\b/g, 'ln')
-      .replace(/\bplace\b/g, 'pl')
-      .replace(/\bterrace\b/g, 'tce')
-      .replace(/\bclose\b/g, 'cl')
-      .replace(/\bway\b/g, 'way')
-      .replace(/\bcrescent\b/g, 'cres')
-      .replace(/\bparade\b/g, 'pde')
-      .replace(/\bhighway\b/g, 'hwy')
-      .replace(/[^\w\s]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  };
-
-  // 2. Address text / snippet comparison
-  if (point.address && target.address) {
-    const cleanPoint = normalizeAddress(point.address);
-    const cleanTarget = normalizeAddress(target.address);
-
-    // Exact or direct substring match
-    if (cleanPoint.includes(cleanTarget) || cleanTarget.includes(cleanPoint)) {
-      return true;
-    }
-
-    // Extract house/building number if present (e.g. "42" in "42 George St")
-    const pointNumMatch = cleanPoint.match(/\b\d+\b/);
-    const targetNumMatch = cleanTarget.match(/\b\d+\b/);
-
-    const targetTokens = cleanTarget
-      .split(' ')
-      .filter((w) => w.length >= 3 && !['australia', 'nsw', 'vic', 'qld', 'wa', 'sa', 'tas', 'act', 'nt'].includes(w));
-
-    if (targetTokens.length > 0) {
-      const matchCount = targetTokens.filter((token) => cleanPoint.includes(token)).length;
-      // If house number matches and at least 1 other token matches, it's a solid match
-      if (pointNumMatch && targetNumMatch && pointNumMatch[0] === targetNumMatch[0] && matchCount >= 1) {
-        return true;
-      }
-      if (matchCount >= Math.min(2, targetTokens.length)) {
-        return true;
-      }
-    }
-  }
-
-  // 3. Name keyword heuristic (e.g. point address literally contains "Home" or "Residence")
-  if (point.address) {
-    const lowerAddr = point.address.toLowerCase().trim();
-    const isTargetHome = !target.name || target.name.toLowerCase().includes('home') || (target.address && target.address.toLowerCase().includes('home'));
-    if (isTargetHome && (lowerAddr.includes('home') || lowerAddr.includes('residence') || lowerAddr === 'home' || lowerAddr.startsWith('home ') || lowerAddr.endsWith(' home'))) {
-      return true;
-    }
-    const isTargetWork = target.name?.toLowerCase().includes('work') || target.name?.toLowerCase().includes('office');
-    if (isTargetWork && (lowerAddr.includes('office') || lowerAddr.includes('hq') || lowerAddr.includes('workplace') || lowerAddr === 'work')) {
-      return true;
-    }
-  }
-
-  return false;
+  return !!address && !!target.address && isSameAddress(address, target.address);
 }
 
 export interface TripPurposeEvaluation {
@@ -256,7 +186,8 @@ export function evaluateTripPurpose(
 
   // 1. Prioritize Auto-detect Home as Personal:
   // When autoDetectHomeAsPersonal is enabled, any journey departing from or arriving at Home is classified as Personal (ATO Division 28)
-  if (isHomeTrip && autoDetectHomeAsPersonal) {
+  // Itinerant workers are the exception: for them a trip between home and a client is work travel
+  if (isHomeTrip && autoDetectHomeAsPersonal && !itinerantWorkerMode) {
     let reason = 'Personal: Trip to/from Home';
     let explanation = 'ATO Division 28: Daily commuting or travel to and from your home is classified as non-deductible private travel.';
 
@@ -284,9 +215,8 @@ export function evaluateTripPurpose(
     };
   }
 
-  // 2. Itinerant Worker Mode (only when autoDetectHomeAsPersonal is explicitly turned off):
-  // Mobile/itinerant workers (e.g. Disability Support Workers, traveling trades) who opt out of auto-personal
-  if (isHomeTrip && itinerantWorkerMode && !autoDetectHomeAsPersonal) {
+  // 2. Itinerant Worker Mode: mobile workers without a fixed base (e.g. Disability Support Workers, traveling trades)
+  if (isHomeTrip && itinerantWorkerMode) {
     if (isCommute) {
       return {
         isHomeTrip: true,
@@ -296,16 +226,7 @@ export function evaluateTripPurpose(
         reason: 'Personal: Home ↔ Office Base Commute',
         ruleExplanation: 'ATO TR 95/34: Travel between home and a fixed administrative base or office is non-deductible commuting.'
       };
-    } else if (startIsHome && endIsHome) {
-      return {
-        isHomeTrip: true,
-        isWorkTrip: false,
-        isCommute: false,
-        recommendedType: 'personal',
-        reason: 'Personal: Round-trip from Home',
-        ruleExplanation: 'Trip commenced and finished at home.'
-      };
-    } else {
+    } else if (startIsHome !== endIsHome) {
       return {
         isHomeTrip: true,
         isWorkTrip: true,
@@ -315,6 +236,7 @@ export function evaluateTripPurpose(
         ruleExplanation: 'ATO TR 95/34 (Itinerant Worker Mode): Travel between home and client worksites without a fixed base is deductible work travel.'
       };
     }
+    // A round trip from home says nothing about its purpose, so the type stays as it is
   }
 
   // Rule 2: Travel to or from configured Work/Office (not involving Home) is Work
@@ -338,6 +260,22 @@ export function evaluateTripPurpose(
     reason: null,
     ruleExplanation: null
   };
+}
+
+/**
+ * Gives a trip the type that the home and work rules recommend. A type that the driver has picked stays.
+ * While a trip is running, its destination can still change the rule and the reason. Only Personal is certain then.
+ */
+export function classifyTrip(trip: Trip, config: HomeWorkConfig = getStoredHomeWorkConfig()): Trip {
+  if (trip.isTypeChosen) return trip;
+  const { recommendedType, reason } = evaluateTripPurpose(
+    trip.startLocation || trip.start.location,
+    trip.endLocation || trip.end?.location,
+    config
+  );
+  if (!recommendedType || (!trip.end && recommendedType === 'work')) return trip;
+  const notes = trip.notes || !trip.end ? trip.notes : reason ?? trip.notes;
+  return trip.tripType === recommendedType && trip.notes === notes ? trip : { ...trip, tripType: recommendedType, notes };
 }
 
 export interface GeocodeSearchResult {

@@ -1,4 +1,5 @@
 import { Trip, LocationPoint } from '../types';
+import { containsWords, isSameAddress, isStreetAddress } from './addressMatch';
 import { evaluateTripPurpose } from './locationConfigService';
 
 export interface TripPrediction {
@@ -43,6 +44,19 @@ export function savePlaceRule(rule: PlaceRule): void {
     localStorage.setItem(STORAGE_KEY_PLACE_RULES, JSON.stringify([rule, ...existing]));
   } catch (e) {}
 }
+
+// Streets and suburbs contain these words as well, such as Post Office St and Homebush
+const isGeneralWord = (snippet: string) => ['home', 'office'].includes(snippet.trim().toLowerCase());
+
+const matchesRule = ({ addressSnippet }: PlaceRule, texts: string[]): boolean =>
+  !!addressSnippet && texts.some(text =>
+    isGeneralWord(addressSnippet) ? text.trim().toLowerCase() === addressSnippet.trim().toLowerCase() : containsWords(text, addressSnippet)
+  );
+
+const PERSONAL_WORDS = ['gym', 'supermarket', 'woolworths', 'coles', 'cinema', 'cafe', 'beach', 'mall', 'park'];
+
+// The name of a place, or nothing for a street address: Park St is no park, and a client can live in Bondi Beach
+const placeName = (address: string): string => (isStreetAddress(address) ? '' : address);
 
 // The server puts this many earlier trips into its question to Gemini, so no more than these are sent
 const RECENT_TRIPS_SENT = 10;
@@ -100,9 +114,8 @@ export async function predictTripTag(
 
   // 2. Check local custom place rules
   const rules = getSavedPlaceRules();
-  const fullText = `${startAddress} ${endAddress} ${notes}`.toLowerCase();
   for (const rule of rules) {
-    if (rule.addressSnippet && fullText.includes(rule.addressSnippet.toLowerCase())) {
+    if (matchesRule(rule, [startAddress, endAddress, notes])) {
       return {
         predictedTripType: rule.tripType,
         confidence: 96,
@@ -162,9 +175,7 @@ export async function predictTripTag(
   // Search recent trips for similar destination
   if (endAddress) {
     const endSnippet = endAddress.split(',')[0].trim().toLowerCase();
-    const match = recentTrips.find(t =>
-      t.endLocation?.address && t.endLocation.address.toLowerCase().includes(endSnippet)
-    );
+    const match = recentTrips.find(t => t.endLocation?.address && isSameAddress(t.endLocation.address, endAddress));
     if (match) {
       return {
         predictedTripType: match.tripType || 'work',
@@ -178,7 +189,8 @@ export async function predictTripTag(
     }
   }
 
-  const isPersonal = /home|gym|supermarket|woolworths|coles|cinema|cafe|beach|mall|park/i.test(fullText);
+  const names = [placeName(startAddress), placeName(endAddress), notes];
+  const isPersonal = PERSONAL_WORDS.some(word => names.some(name => containsWords(name, word)));
   const tripType = isPersonal ? 'personal' : (isWorkHours ? 'work' : 'personal');
 
   return {

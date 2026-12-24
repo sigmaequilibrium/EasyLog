@@ -368,6 +368,9 @@ export const HomeWorkLocationSettings: React.FC<HomeWorkLocationSettingsProps> =
             <p className="text-[11px] text-indigo-900 font-medium bg-white/70 p-2 rounded-lg border border-indigo-100">
               💡 <strong>When enabled:</strong> Trips starting or ending at home will <em>NOT</em> be forced to Personal, allowing you to easily log client visits directly from home.
             </p>
+            <p className="text-gray-500 text-[10px]">
+              Note: Trips between home and a fixed company office/depot still remain classified as non-deductible private commute.
+            </p>
           </div>
           <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-1">
             <input

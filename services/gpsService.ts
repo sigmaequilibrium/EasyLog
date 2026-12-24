@@ -1,4 +1,4 @@
-import { LocationPoint } from '../types';
+import { shortState } from './states';
 
 /**
  * Calculates distance between two GPS coordinates using the Haversine formula.
@@ -139,19 +139,41 @@ export function isPlaceholderAddress(address?: string): boolean {
   );
 }
 
+/** Stands in for the address of a place as long as nobody knows it. */
+export const coordinateText = (lat: number, lon: number): string => `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`;
+
+// The free address services block apps that ask too often. So there is one question at a time for a place, and a
+// pause after nobody has answered it.
+const runningLookups = new Map<string, Promise<string>>();
+const unansweredAt = new Map<string, number>();
+const PAUSE_AFTER_FAILURE = 30_000;
+
+/** The address of a place, or its coordinates when nobody knows it. With `forceFresh`, earlier answers and the pause do not count. */
 export async function reverseGeocode(lat: number, lon: number, forceFresh: boolean = false): Promise<string> {
   if ((!lat && !lon) || (lat === 0 && lon === 0)) return '';
   const cacheKey = `${lat.toFixed(4)},${lon.toFixed(4)}`;
-  if (!forceFresh && geocodeCache.has(cacheKey)) {
-    const cached = geocodeCache.get(cacheKey)!;
-    if (cached && !cached.includes('°') && !isPlaceholderAddress(cached)) {
-      return cached;
-    }
-  }
   if (forceFresh) {
     geocodeCache.delete(cacheKey);
+  } else if (geocodeCache.has(cacheKey)) {
+    return geocodeCache.get(cacheKey)!;
+  } else if (Date.now() - (unansweredAt.get(cacheKey) ?? -Infinity) < PAUSE_AFTER_FAILURE) {
+    return coordinateText(lat, lon);
   }
 
+  let lookup = runningLookups.get(cacheKey);
+  if (!lookup) {
+    lookup = askAddressServices(lat, lon).then(address => {
+      if (address) geocodeCache.set(cacheKey, address);
+      else unansweredAt.set(cacheKey, Date.now());
+      return address || coordinateText(lat, lon);
+    }).finally(() => runningLookups.delete(cacheKey));
+    runningLookups.set(cacheKey, lookup);
+  }
+  return lookup;
+}
+
+/** Asks one service after another. Returns null when none of them knows an address. */
+async function askAddressServices(lat: number, lon: number): Promise<string | null> {
   // Strategy 0: Android Native Bridge (Uses phone's native Google Play Services Geocoder)
   if (typeof window !== 'undefined' && (window as any).AndroidBridge?.reverseGeocode) {
     try {
@@ -163,7 +185,6 @@ export async function reverseGeocode(lat: number, lon: number, forceFresh: boole
         !isPlaceholderAddress(nativeAddr) &&
         !nativeAddr.includes('°')
       ) {
-        geocodeCache.set(cacheKey, nativeAddr.trim());
         return nativeAddr.trim();
       }
     } catch (nativeErr) {
@@ -187,7 +208,7 @@ export async function reverseGeocode(lat: number, lon: number, forceFresh: boole
       if (a) {
         const street = a.Address || '';
         const neighborhood = a.Neighborhood || a.District || a.City || '';
-        const state = a.RegionAbbr || (a.Region ? a.Region.substring(0, 3).toUpperCase() : '');
+        const state = a.RegionAbbr || shortState(a.Region);
 
         let formatted = '';
         if (street && neighborhood) {
@@ -200,7 +221,6 @@ export async function reverseGeocode(lat: number, lon: number, forceFresh: boole
         }
 
         if (formatted && !formatted.includes('°')) {
-          geocodeCache.set(cacheKey, formatted);
           return formatted;
         }
       }
@@ -218,7 +238,6 @@ export async function reverseGeocode(lat: number, lon: number, forceFresh: boole
     if (res.ok) {
       const data = await res.json();
       if (data.address && !data.address.includes('°')) {
-        geocodeCache.set(cacheKey, data.address);
         return data.address;
       }
     }
@@ -240,7 +259,7 @@ export async function reverseGeocode(lat: number, lon: number, forceFresh: boole
         const street = feature.street || feature.name || '';
         const streetPart = hNumber && street ? `${hNumber} ${street}` : (street || hNumber);
         const cityOrDistrict = feature.district || feature.locality || feature.city || '';
-        const state = feature.state ? feature.state.substring(0, 3).toUpperCase() : '';
+        const state = shortState(feature.state);
 
         let formatted = '';
         if (streetPart && cityOrDistrict) {
@@ -250,7 +269,6 @@ export async function reverseGeocode(lat: number, lon: number, forceFresh: boole
         }
 
         if (formatted) {
-          geocodeCache.set(cacheKey, formatted);
           return formatted;
         }
       }
@@ -284,7 +302,7 @@ export async function reverseGeocode(lat: number, lon: number, forceFresh: boole
         const road = addr.road || addr.street || addr.residential || addr.pedestrian || addr.highway || '';
         const streetPart = houseNumber && road ? `${houseNumber} ${road}` : (road || houseNumber);
         const suburb = addr.suburb || addr.neighbourhood || addr.city_district || addr.town || addr.village || addr.city || '';
-        const state = addr.state_code || (addr.state ? addr.state.substring(0, 3).toUpperCase() : '');
+        const state = addr.state_code || shortState(addr.state);
 
         if (streetPart && suburb) {
           label = state ? `${streetPart}, ${suburb} ${state}` : `${streetPart}, ${suburb}`;
@@ -301,7 +319,6 @@ export async function reverseGeocode(lat: number, lon: number, forceFresh: boole
       }
 
       if (label) {
-        geocodeCache.set(cacheKey, label);
         return label;
       }
     }
@@ -321,7 +338,7 @@ export async function reverseGeocode(lat: number, lon: number, forceFresh: boole
     if (bdcRes.ok) {
       const bdc = await bdcRes.json();
       const locality = bdc.locality || bdc.city || '';
-      const principalSubdiv = bdc.principalSubdivision ? bdc.principalSubdivision.substring(0, 3).toUpperCase() : '';
+      const principalSubdiv = shortState(bdc.principalSubdivision);
 
       const roadInfo = bdc.localityInfo?.informative?.find(
         (item: any) => item.description?.toLowerCase().includes('road') || item.description?.toLowerCase().includes('street')
@@ -336,7 +353,6 @@ export async function reverseGeocode(lat: number, lon: number, forceFresh: boole
       }
 
       if (formatted) {
-        geocodeCache.set(cacheKey, formatted);
         return formatted;
       }
     }
@@ -344,11 +360,7 @@ export async function reverseGeocode(lat: number, lon: number, forceFresh: boole
     // End of online strategies
   }
 
-  const fallback = `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`;
-  if (!forceFresh) {
-    geocodeCache.set(cacheKey, fallback);
-  }
-  return fallback;
+  return null;
 }
 
 /**
