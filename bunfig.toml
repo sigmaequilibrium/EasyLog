@@ -1,0 +1,3 @@
+[test]
+# The files in tests/browser belong to Playwright: bun run test:browser
+root = "tests/unit"
