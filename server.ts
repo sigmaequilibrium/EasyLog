@@ -1,11 +1,22 @@
 import express from "express";
 import path from "path";
-import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
+
+// Read .env (see .env.example). Variables that are already set win.
+try {
+  process.loadEnvFile();
+} catch (err: any) {
+  if (err?.code !== "ENOENT") console.warn("Could not read .env:", err?.message || err);
+}
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  // The build fixes this to "production", so a plain "npm start" never shows stack traces
+  app.set("env", process.env.NODE_ENV || "development");
+
+  // PORT moves the server to another port. Cloud Run sets K_SERVICE and a PORT of its own. There the port
+  // stays 3000, as it always was, so that a copy hosted from Google AI Studio keeps working.
+  const PORT = (!process.env.K_SERVICE && Number(process.env.PORT)) || 3000;
 
   // Support large base64 image payloads from camera scans
   app.use(express.json({ limit: "25mb" }));
@@ -231,7 +242,7 @@ async function startServer() {
         }
 
         if (formatted) {
-          serverGeocodeCache.set(cacheKey, formatted);
+          if (!formatted.includes('°')) serverGeocodeCache.set(cacheKey, formatted);
           return res.json({ address: formatted, provider: 'bigdatacloud' });
         }
       }
@@ -239,9 +250,8 @@ async function startServer() {
       console.warn("BigDataCloud fallback error:", bdcErr);
     }
 
-    // Final fallback
+    // Final fallback. Not cached, so the next request asks the address services again.
     const fallbackCoord = `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`;
-    serverGeocodeCache.set(cacheKey, fallbackCoord);
     return res.json({ address: fallbackCoord, provider: 'coordinates' });
   });
 
@@ -306,7 +316,7 @@ async function startServer() {
   // Odometer Image Analysis API
   app.post("/api/analyze-odometer", async (req, res) => {
     try {
-      const { image } = req.body;
+      const { image } = req.body ?? {};
       if (!image || typeof image !== "string") {
         return res.status(400).json({ error: "Missing image data. Please provide a photo." });
       }
@@ -448,22 +458,23 @@ Rules:
         endAddress = "",
         distance = 0,
         startTime = new Date().toISOString(),
+        localTime = "",
         vehicle = "",
         notes = "",
         recentTrips = []
-      } = req.body;
+      } = req.body ?? {};
 
       const ai = getAiClient();
 
-      const tripDate = new Date(startTime);
-      const dayOfWeek = tripDate.toLocaleDateString('en-US', { weekday: 'long' });
-      const timeOfDay = tripDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+      // Only the app knows the driver's time zone, so it sends the day and time as the driver saw them.
+      // Copies of the app that are too old to send it get the time in GMT, marked as such.
+      const dayAndTime = localTime || new Date(startTime).toUTCString();
 
       const promptText = `You are an intelligent vehicle mileage classification and tax logbook compliance assistant.
 Analyze this trip's details and predict whether it was for 'work' (business purpose) or 'personal' use, suggest the most likely client or project name, tax category, and concise reason.
 
 CURRENT TRIP DETAILS:
-- Day & Time: ${dayOfWeek} at ${timeOfDay}
+- Day & Time: ${dayAndTime}
 - Start Location / Address: ${startAddress || 'Unknown start'}
 - Destination / End Location: ${endAddress || 'Unknown destination'}
 - Distance: ${distance} units
@@ -552,30 +563,15 @@ CLASSIFICATION RULES:
       });
     } catch (err: any) {
       console.warn("Predictive tagging error:", err?.message || err);
-      // Fallback local heuristic
-      const { startAddress = '', endAddress = '', startTime } = req.body;
-      const hour = startTime ? new Date(startTime).getHours() : new Date().getHours();
-      const isWorkHours = hour >= 8 && hour <= 18;
-      const isPersonal = /home|gym|supermarket|woolworths|coles|cinema|cafe|beach/i.test(endAddress + ' ' + startAddress);
-      const tripType = isPersonal ? 'personal' : (isWorkHours ? 'work' : 'personal');
-
-      return res.json({
-        success: true,
-        prediction: {
-          predictedTripType: tripType,
-          confidence: 78,
-          predictedClient: '',
-          predictedCategory: tripType === 'work' ? 'Business Travel' : 'Personal',
-          predictedReason: tripType === 'work' ? 'Client / Business visit' : 'Personal errand',
-          tags: [tripType === 'work' ? 'Work' : 'Personal'],
-          explanation: isPersonal ? 'Matched personal destination keywords.' : (isWorkHours ? 'Travel during standard business hours.' : 'Off-hours travel.')
-        }
-      });
+      // The app then uses its own rules, which know the driver's time zone, weekends and earlier trips
+      return res.status(503).json({ error: "Prediction unavailable" });
     }
   });
 
   // Serve frontend: Vite middleware in development, compiled dist in production
   if (process.env.NODE_ENV !== "production") {
+    // Loaded only here: an install with production packages does not have vite
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -590,7 +586,11 @@ CLASSIFICATION RULES:
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  app.listen(PORT, "0.0.0.0", (err) => {
+    if (err) {
+      console.error(`Could not listen on port ${PORT}: ${err.message}`);
+      process.exit(1);
+    }
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
   });
 }
