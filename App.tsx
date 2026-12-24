@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useRef, useMemo, useSyncExternalStore } from 'react';
-import { Trip, OdometerReading, Backup, LocationPoint, BluetoothConfig } from './types';
+import { Trip, OdometerReading, Backup, LocationPoint, BluetoothConfig, TripStop } from './types';
 import { TripHistory } from './components/TripHistory';
 import { OdometerScanner } from './components/OdometerScanner';
 import { TripEditor } from './components/TripEditor';
 import { SettingsModal, SettingsTab } from './components/SettingsModal';
 import { MissedTripAlert } from './components/MissedTripAlert';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { GpsStartModal } from './components/GpsStartModal';
+import { GpsStartModal, GpsTripStart } from './components/GpsStartModal';
 import { GpsDriveHud } from './components/GpsDriveHud';
 import { GpsEndModal } from './components/GpsEndModal';
 import { BluetoothSetupModal } from './components/BluetoothSetupModal';
@@ -15,24 +15,26 @@ import { TripVerificationModal } from './components/TripVerificationModal';
 import { OdometerCalibrationModal } from './components/OdometerCalibrationModal';
 import { CalibrationReminderBanner } from './components/CalibrationReminderBanner';
 import { ConfirmDialog, Question } from './components/ConfirmDialog';
-import { calculateDistance, reverseGeocode, isPlaceholderAddress, requestScreenWakeLock, releaseScreenWakeLock, playTripStartTone, playTripEndTone, triggerHaptic, getCurrentPosition, startBackgroundGpsKeepAlive, stopBackgroundGpsKeepAlive } from './services/gpsService';
-import { getStoredBluetoothConfig, saveBluetoothConfig, STORAGE_KEY_PASSENGER_MODE, syncWithNativeAndroidBridge, getVehicleForBluetoothDevice, STORAGE_KEY_BT_CONFIG } from './services/bluetoothService';
+import { keepScreenOn, reverseGeocode, playTripStartTone, playTripEndTone, triggerHaptic, startBackgroundGpsKeepAlive, stopBackgroundGpsKeepAlive } from './services/gpsService';
+import { getStoredBluetoothConfig, saveBluetoothConfig, STORAGE_KEY_PASSENGER_MODE, syncWithNativeAndroidBridge, getTripTypeForVehicle, getVehicleForBluetoothDevice, STORAGE_KEY_BT_CONFIG } from './services/bluetoothService';
 import { getVehicleCalibrationStatus, getOverdueVehicles } from './services/odometerCalibrationService';
 import { sendCalibrationReminderNotification } from './services/pushNotificationService';
-import { getStoredHomeWorkConfig, evaluateTripPurpose, isLocationMatch } from './services/locationConfigService';
+import { classifyTrip, evaluateTripPurpose, getStoredHomeWorkConfig } from './services/locationConfigService';
 import { CarFront, Play, Square, Briefcase, Settings as SettingsIcon, X, CheckCircle2, User, ExternalLink, AlertCircle, AlertTriangle, Zap, ArrowRight, CornerDownRight, HardDrive, Navigation, Camera, Bluetooth, Shield, UserX, Radio, Map, BookOpen, Info, FileCheck, Clock, Gauge } from 'lucide-react';
 import { saveSnapshotToFolder, checkDirectoryConnection, listExternalBackups, loadBackupFile, connectDirectory, getConnectedFolderName, disconnectDirectory } from './services/storageService';
 import { applyEdit, discardRunningTrip, lastOdometer, lastTrip, lightTrips, logbook, LogbookChange, LogbookData, movePhotosOut, snapshotTrips, startTrip, switchUnit, updateRunningTrip } from './services/logbook';
 import { readSettings, restoreSettings, saveSetting, settingsChanged, useStoredSetting } from './services/settings';
 import { BackupFile, readBackupFile, restoreFrom, snapshotFile, storeFilePhotos, writeBackupFile } from './services/backupFile';
 import { addNativeDrives } from './services/nativeTrips';
+import { MAX_FIX_ACCURACY, NO_FIXES } from './services/driveDistance';
+import { connectCar, finishTrip, fixFrom, isExactPlace, isFalseStart, lastPlaceOf, nextPlace, recordAndroidDistance, recordFix, stopNow, takeOverCarTrip, withCarGone, withoutRecording } from './services/liveTrip';
 import { clearPhotos } from './services/photoStore';
-import { fillMissingAddresses, findAddresses, findMissingAddresses, FoundAddresses, isMissingAddress, locationOf, withAddress } from './services/tripLocations';
+import { fillMissingAddresses, findAddresses, findMissingAddresses, FoundAddresses, isMissingAddress } from './services/tripLocations';
 import { buildCsv } from './services/csvExport';
 import { financialYearStart, isInPeriod, localDay } from './services/dates';
 import { downloadFile } from './services/download';
 import { ROUTE_TOLERANCE, simplifyRoute } from './services/route';
-import { convertDistance, DistanceUnit, formatDistance, roundDistance } from './services/units';
+import { DistanceUnit, formatDistance, fromKm, roundDistance } from './services/units';
 import { APP_VERSION } from './version';
 
 // Key for Local Storage - EasyLog
@@ -167,6 +169,29 @@ const readVehicles = (text: string | null): string[] => {
   return [];
 };
 
+/**
+ * What the Android app's own recording has counted. It runs only while the car is connected, and afterwards the number
+ * of the last drive stays. So the number counts only during a recording, or right at the end of one.
+ */
+const androidDistanceKm = (hasJustEnded = false): number | null => {
+  const bridge = (window as any).AndroidBridge;
+  try {
+    if (!hasJustEnded && !bridge?.isTripActive?.()) return null;
+    const km = bridge?.getTrackedDistanceKm?.();
+    return typeof km === 'number' && km >= 0 ? km : null;
+  } catch (e) {
+    return null;
+  }
+};
+
+/** Takes over the distance that Android has counted. When a trip ends, its recording can have stopped a moment before. */
+const takeOverAndroidDistance = (tripId: string, isEnding = false) => {
+  updateRunningTrip(tripId, trip => {
+    const km = androidDistanceKm(isEnding && !!trip.recording?.android?.km);
+    return km === null ? trip : recordAndroidDistance(trip, km, logbook.get().unit);
+  });
+};
+
 const countTrips = (count: number) => `${count} trip${count === 1 ? '' : 's'}`;
 const unitName = (unit: DistanceUnit) => (unit === 'km' ? 'kilometres' : 'miles');
 
@@ -188,10 +213,13 @@ export default function App() {
 
   // GPS Active Tracking State
   const [showGpsStart, setShowGpsStart] = useState<boolean>(false);
-  const [showGpsEnd, setShowGpsEnd] = useState<boolean>(false);
+  // The trip that the driver is ending in the review dialog, and where it stopped. The dialog belongs to this trip only.
+  const [endingTrip, setEndingTrip] = useState<{ id: string; stop: TripStop } | null>(null);
+  const showGpsEnd = !!activeTrip && endingTrip?.id === activeTrip.id;
+  const reviewedTripRef = useRef<Trip | null>(null); // the trip as the dialog shows it, with what the driver has entered
   const [currentGpsSpeed, setCurrentGpsSpeed] = useState<number>(0);
   const [gpsDurationSeconds, setGpsDurationSeconds] = useState<number>(0);
-  const [currentGpsLocation, setCurrentGpsLocation] = useState<LocationPoint | null>(() => logbook.get().activeTrip?.startLocation ?? null);
+  const [currentGpsLocation, setCurrentGpsLocation] = useState<LocationPoint | null>(null);
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
   const [isStationary, setIsStationary] = useState<boolean>(false);
   const [isWakeLockActive, setIsWakeLockActive] = useState<boolean>(false);
@@ -202,19 +230,24 @@ export default function App() {
   const [passengerMode, setPassengerMode] = useStoredSetting(STORAGE_KEY_PASSENGER_MODE, text => text === 'true');
   const hasProcessedUrlAction = useRef(false);
 
-  // Bluetooth Engine Crank & Disconnect Grace Period Refs
+  // Bluetooth Engine Crank & Disconnect Grace Period
+  const graceSeconds = bluetoothConfig.disconnectGracePeriodSeconds ?? 35;
   const pendingDisconnectTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const isDisconnectPendingRef = useRef<boolean>(false);
-  // True while the app looks up the addresses of a trip that is being ended
-  const isEndingTripRef = useRef<boolean>(false);
 
-  useEffect(() => {
-    return () => {
-      if (pendingDisconnectTimerRef.current) {
-        clearTimeout(pendingDisconnectTimerRef.current);
-      }
-    };
-  }, []);
+  const stopDisconnectTimer = () => {
+    if (pendingDisconnectTimerRef.current) clearTimeout(pendingDisconnectTimerRef.current);
+    pendingDisconnectTimerRef.current = null;
+  };
+
+  const startDisconnectTimer = (delay = graceSeconds * 1000) => {
+    stopDisconnectTimer();
+    pendingDisconnectTimerRef.current = setTimeout(() => {
+      pendingDisconnectTimerRef.current = null;
+      latest.current.finalizeBluetoothTrip();
+    }, delay);
+  };
+
+  useEffect(() => stopDisconnectTimer, []);
 
   // Another tab can change the logbook as well
   useEffect(() => {
@@ -276,7 +309,7 @@ export default function App() {
   /** Adds a finished trip to the logbook. If it was the running trip, its recording ends. */
   const addTrip = (trip: Trip): boolean =>
     saveChange(({ trips, activeTrip }) => ({
-      trips: [trip, ...trips.filter(({ id }) => id !== trip.id)],
+      trips: [withoutRecording(trip), ...trips.filter(({ id }) => id !== trip.id)],
       activeTrip: activeTrip?.id === trip.id ? null : activeTrip
     }));
 
@@ -338,6 +371,8 @@ export default function App() {
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [lastFinishedTrip, setLastFinishedTrip] = useState<Trip | null>(null);
   const [prefilledStartValue, setPrefilledStartValue] = useState<number | null>(null);
+  // The car of the trip before, when the next one follows it directly
+  const [nextVehicle, setNextVehicle] = useState<string | undefined>(undefined);
 
   // Something the driver has to answer before it happens
   const [question, setQuestion] = useState<Question | null>(null);
@@ -412,147 +447,74 @@ export default function App() {
     };
   }, []);
 
-  // Real-time GPS Tracking Watcher Effect
-  useEffect(() => {
-    if (!activeTrip || activeTrip.trackingMode !== 'gps') {
-      return;
-    }
-    const tripId = activeTrip.id;
-    // Counted here, and the trip takes the larger value. So a second tab with the same trip does not count twice.
-    let trackedDistance = activeTrip.distance || 0;
+  const gpsTripId = activeTrip?.trackingMode === 'gps' ? activeTrip.id : null;
+  const isGpsTripRunning = gpsTripId !== null;
 
-    // Screen Wake Lock & Background Audio Keep-Alive for Mobile/Android In-Pocket Tracking
-    if (keepScreenAwake) {
-      requestScreenWakeLock().then(setIsWakeLockActive);
-    }
+  useEffect(() => {
+    if (isGpsTripRunning && keepScreenAwake) return keepScreenOn(setIsWakeLockActive);
+  }, [isGpsTripRunning, keepScreenAwake]);
+
+  // Real-time GPS Tracking Watcher Effect. The trip itself holds how far it is counted, so this can start again at any time.
+  useEffect(() => {
+    const trip = logbook.get().activeTrip;
+    if (!gpsTripId || trip?.id !== gpsTripId) return;
+    let isStopped = false;
+
+    // Background Audio Keep-Alive for Mobile/Android In-Pocket Tracking
     startBackgroundGpsKeepAlive();
 
+    let place = lastPlaceOf(trip);
+    const showPlace = (next: LocationPoint | null) => {
+      place = next;
+      setCurrentGpsLocation(next);
+    };
+    showPlace(place);
+    setCurrentGpsSpeed(0);
+    setGpsAccuracy(null);
+    setIsStationary(false);
+
     // Elapsed Duration Timer
-    const startTime = new Date(activeTrip.start.timestamp).getTime();
-    const timerInterval = setInterval(() => {
-      const elapsed = Math.max(0, Math.floor((Date.now() - startTime) / 1000));
-      setGpsDurationSeconds(elapsed);
-    }, 1000);
+    const startTime = new Date(trip.start.timestamp).getTime();
+    const showDuration = () => setGpsDurationSeconds(Math.max(0, Math.floor((Date.now() - startTime) / 1000)));
+    showDuration();
+    const timerInterval = setInterval(showDuration, 1000);
 
     // Native Android Foreground Service Distance Poller (keeps tracking when device is locked/in-pocket)
-    const nativePollInterval = setInterval(() => {
-      if (typeof (window as any).AndroidBridge?.getTrackedDistanceKm === 'function') {
-        try {
-          const nativeKm = (window as any).AndroidBridge.getTrackedDistanceKm();
-          if (typeof nativeKm === 'number' && nativeKm >= 0) {
-            const distance = convertDistance(nativeKm, 'km', distanceUnit);
-            updateRunningTrip(tripId, trip => (trip.distance === distance ? trip : { ...trip, distance }));
-          }
-        } catch (e) {}
-      }
-    }, 2000);
+    takeOverAndroidDistance(gpsTripId);
+    const nativePollInterval = setInterval(() => takeOverAndroidDistance(gpsTripId), 2000);
+
+    // Look up the start address as soon as there are coordinates for it
+    const findStartAddress = async () => {
+      const running = logbook.get().activeTrip;
+      if (running?.id !== gpsTripId || !isMissingAddress(running, 'start')) return;
+      const found = await findAddresses(running, ['start']);
+      if (found) updateRunningTrip(gpsTripId, trip => classifyTrip(fillMissingAddresses(trip, found)));
+    };
+    void findStartAddress();
 
     // Geolocation Watcher
-    let lastLat: number | null = activeTrip.startLocation?.latitude || null;
-    let lastLon: number | null = activeTrip.startLocation?.longitude || null;
-    let lastMoveTime = Date.now();
-
+    let recent = NO_FIXES;
     let watchId: number | null = null;
     if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
       watchId = navigator.geolocation.watchPosition(
         (pos) => {
-          const { latitude, longitude, accuracy, speed } = pos.coords;
-          setGpsAccuracy(accuracy);
+          const fix = fixFrom(pos);
+          const { unit } = logbook.get();
+          setGpsAccuracy(fix.accuracy);
+          setCurrentGpsSpeed(fromKm((fix.speed ?? 0) * 3.6, unit));
+          showPlace(nextPlace(place, fix));
 
-          // Speed in km/h or mph
-          const rawSpeedKmh = (speed !== null && speed >= 0) ? (speed * 3.6) : 0;
-          const speedInUnit = distanceUnit === 'mi' ? (rawSpeedKmh * 0.621371) : rawSpeedKmh;
-          setCurrentGpsSpeed(speedInUnit);
-
-          // Update current position display immediately so coordinates are never missing
-          setCurrentGpsLocation((prev) => ({
-            latitude,
-            longitude,
-            accuracy,
-            timestamp: new Date().toISOString(),
-            address: prev?.address || 'Tracking GPS route...'
-          }));
-
-          // Strict Accuracy Filter: reject inaccurate fixes (> 18m) to prevent multi-path drift and fake jumps
-          if (!accuracy || accuracy > 18) return;
-
-          // If active trip's start location was missing coordinates (0,0),
-          // backfill it immediately with this accurate fix!
-          if (!lastLat || lastLat === 0) {
-            lastLat = latitude;
-            lastLon = longitude;
-            updateRunningTrip(tripId, (trip) => {
-              const known = locationOf(trip, 'start');
-              const address = known?.address && !isPlaceholderAddress(known.address) ? known.address : 'Resolving start address...';
-              return withAddress(trip, 'start', address, { latitude, longitude, accuracy, timestamp: known?.timestamp || new Date().toISOString() });
-            });
+          updateRunningTrip(gpsTripId, trip => {
+            // While the Android foreground service records the drive, it tracks distance authoritatively
+            const recorded = recordFix(trip, fix, recent, unit, androidDistanceKm() !== null);
+            recent = recorded.recent;
+            return recorded.trip.startLocation === trip.startLocation ? recorded.trip : classifyTrip(recorded.trip);
+          });
+          if (fix.accuracy <= MAX_FIX_ACCURACY) {
+            const lastMove = logbook.get().activeTrip?.recording?.countedTo?.time ?? startTime;
+            setIsStationary(fix.time - lastMove > 180000);
           }
-
-          // Look up the start address as soon as there are coordinates for it
-          const running = logbook.get().activeTrip;
-          if (running?.id === tripId && isMissingAddress(running, 'start')) {
-            findAddresses(running, ['start']).then(found => {
-              if (found) updateRunningTrip(tripId, trip => fillMissingAddresses(trip, found));
-            });
-          }
-
-          // If running in Native Android app, let the Android foreground service track distance authoritatively
-          const isNativeAndroid = typeof (window as any).AndroidBridge?.getTrackedDistanceKm === 'function';
-
-          if (lastLat !== null && lastLon !== null) {
-            const delta = calculateDistance(lastLat, lastLon, latitude, longitude, distanceUnit);
-            const now = Date.now();
-            const timeDeltaSec = (now - lastMoveTime) / 1000;
-            const deltaKm = distanceUnit === 'mi' ? delta * 1.60934 : delta;
-            const impliedSpeedKmh = timeDeltaSec > 0 ? (deltaKm / timeDeltaSec) * 3600 : 0;
-            const effectiveSpeedKmh = (speed !== null && speed >= 0) ? (speed * 3.6) : impliedSpeedKmh;
-
-            // Stationary check: vehicle stopped at lights or parked (speed < 3.2 km/h)
-            // GPS fixes drift within 3-10m while stationary; do NOT accumulate this noise!
-            const isVehicleStopped = effectiveSpeedKmh < 3.2;
-
-            // Teleportation / GPS jump filter (implied speed > 160 km/h)
-            const isImpossibleJump = timeDeltaSec > 0 && impliedSpeedKmh > 160;
-
-            if (isVehicleStopped || isImpossibleJump) {
-              if (now - lastMoveTime > 180000) {
-                setIsStationary(true);
-              }
-              // Smooth reference without adding fake distance
-              lastLat = latitude;
-              lastLon = longitude;
-              return;
-            }
-
-            // Real movement: require displacement exceeding accuracy noise (at least 15m or 85% of accuracy)
-            const minMovementKm = Math.max(0.015, (accuracy * 0.85) / 1000);
-            const minMovementInUnit = distanceUnit === 'mi' ? minMovementKm * 0.621371 : minMovementKm;
-
-            if (delta >= minMovementInUnit && effectiveSpeedKmh >= 3.2) {
-              lastMoveTime = now;
-              setIsStationary(false);
-
-              // Apply subtle road curvature / micro-jitter compensation (0.985)
-              trackedDistance = Math.round((trackedDistance + delta * 0.985) * 100) / 100;
-              updateRunningTrip(tripId, (trip) => {
-                const existingCoords = trip.routeCoordinates || [];
-                const lastCoord = existingCoords[existingCoords.length - 1];
-                const shouldPush = !lastCoord || calculateDistance(lastCoord[0], lastCoord[1], latitude, longitude, distanceUnit) > 0.01;
-                return {
-                  ...trip,
-                  distance: isNativeAndroid ? trip.distance : Math.max(trip.distance || 0, trackedDistance),
-                  routeCoordinates: shouldPush ? [...existingCoords, [latitude, longitude]] : existingCoords
-                };
-              });
-
-              lastLat = latitude;
-              lastLon = longitude;
-            }
-          } else {
-            lastLat = latitude;
-            lastLon = longitude;
-            lastMoveTime = Date.now();
-          }
+          void findStartAddress();
         },
         (err) => {
           console.warn('GPS location tracking error:', err);
@@ -567,14 +529,14 @@ export default function App() {
 
     // Periodic reverse geocode refresh (every 35s)
     const geocodeInterval = setInterval(() => {
-      if (lastLat && lastLon) {
-        reverseGeocode(lastLat, lastLon).then((addr) => {
-          setCurrentGpsLocation((prev) => prev ? { ...prev, address: addr } : null);
-        });
-      }
+      if (!isExactPlace(place)) return;
+      reverseGeocode(place.latitude, place.longitude).then((address) => {
+        if (!isStopped && place) showPlace({ ...place, address });
+      });
     }, 35000);
 
     return () => {
+      isStopped = true;
       clearInterval(timerInterval);
       clearInterval(geocodeInterval);
       clearInterval(nativePollInterval);
@@ -582,14 +544,13 @@ export default function App() {
         navigator.geolocation.clearWatch(watchId);
       }
       stopBackgroundGpsKeepAlive();
-      releaseScreenWakeLock();
-      setIsWakeLockActive(false);
     };
-  }, [activeTrip?.id, activeTrip?.trackingMode, keepScreenAwake, highAccuracy, distanceUnit]);
+  }, [gpsTripId, highAccuracy]);
 
   const getLastKnownOdoForVehicle = (reg: string): number | null => lastOdometer(trips, reg);
 
   const handleStartTripClick = () => {
+    setNextVehicle(undefined);
     if (trackingMode === 'gps') {
       setShowGpsStart(true);
     } else {
@@ -599,27 +560,26 @@ export default function App() {
     }
   };
 
-  const handleStartGpsTrip = (data: {
-    startOdo: number;
-    vehicle: string;
-    tripType: 'work' | 'personal';
-    clientName: string;
-    notes: string;
-    startLocation: LocationPoint;
-  }) => {
+  /** The gap when the odometer went on since the last trip of a car, or null when there is none. */
+  const findMissedTrip = (vehicle: string, odometer: number) => {
+    const lastEnd = lastTrip(trips, vehicle)?.end;
+    const lastOdo = lastOdometer(trips, vehicle);
+    if (!lastEnd || !lastOdo || odometer <= lastOdo) return null;
+    return { gap: odometer - lastOdo, lastOdo, currentOdo: odometer, vehicle, lastTime: lastEnd.timestamp };
+  };
+
+  const handleStartGpsTrip = (data: GpsTripStart) => {
     if (data.vehicle) {
       updateVehiclesList(data.vehicle);
     }
 
-    const hwConfig = getStoredHomeWorkConfig();
-    const isHome = isLocationMatch(data.startLocation, hwConfig.home);
-    const resolvedType = (isHome && hwConfig.autoDetectHomeAsPersonal && !hwConfig.itinerantWorkerMode)
-      ? 'personal'
-      : data.tripType;
-    const initialCoords: [number, number][] = (data.startLocation.latitude && data.startLocation.longitude)
-      ? [[data.startLocation.latitude, data.startLocation.longitude]]
-      : [];
-
+    const entries = {
+      tripType: data.tripType,
+      isTypeChosen: data.isTypeChosen || undefined,
+      clientName: data.clientName,
+      notes: data.notes,
+      registrationNumber: data.vehicle
+    };
     const newTrip: Trip = {
       id: crypto.randomUUID(),
       start: {
@@ -629,129 +589,80 @@ export default function App() {
       },
       distance: 0,
       status: 'active',
-      tripType: resolvedType,
-      clientName: data.clientName,
-      notes: data.notes || (resolvedType === 'personal' && isHome ? 'Personal: Trip from Home' : ''),
-      registrationNumber: data.vehicle,
+      ...entries,
       trackingMode: 'gps',
       startLocation: data.startLocation,
-      routeCoordinates: initialCoords
+      routeCoordinates: isExactPlace(data.startLocation) ? [[data.startLocation.latitude, data.startLocation.longitude]] : []
     };
 
-    if (!startTrip(newTrip)) {
-      showNotification("A trip is running already.", "error");
-      return;
+    if (!startTrip(classifyTrip(newTrip))) {
+      const running = logbook.get().activeTrip;
+      if (running?.triggerSource !== 'bluetooth') {
+        showNotification("A trip is running already.", "error");
+        return;
+      }
+      // The car connected while the form was open, so its trip is running already
+      stopDisconnectTimer();
+      updateRunningTrip(running.id, trip => classifyTrip(takeOverCarTrip(trip, newTrip)));
     }
-    setGpsDurationSeconds(0);
-    setCurrentGpsSpeed(0);
-    setCurrentGpsLocation(data.startLocation);
     setShowGpsStart(false);
-
-    // If startLocation address is still resolving/placeholder, resolve it in background
-    if (isPlaceholderAddress(data.startLocation?.address) && data.startLocation?.latitude && data.startLocation?.longitude && data.startLocation.latitude !== 0) {
-      reverseGeocode(data.startLocation.latitude, data.startLocation.longitude).then(addr => {
-        if (addr && !isPlaceholderAddress(addr)) {
-          const freshConfig = getStoredHomeWorkConfig();
-          const resolvedLoc = { ...data.startLocation, address: addr };
-          const isFreshHome = isLocationMatch(resolvedLoc, freshConfig.home);
-          updateRunningTrip(newTrip.id, prev => {
-            const updatedType = (isFreshHome && freshConfig.autoDetectHomeAsPersonal && !freshConfig.itinerantWorkerMode)
-              ? 'personal'
-              : prev.tripType;
-            return {
-              ...prev,
-              tripType: updatedType,
-              notes: prev.notes || (updatedType === 'personal' && isFreshHome ? 'Personal: Trip from Home' : prev.notes),
-              startLocation: { ...prev.startLocation!, address: addr },
-              start: { ...prev.start, location: prev.start.location ? { ...prev.start.location, address: addr } : undefined }
-            };
-          });
-        }
-      });
-    }
-
     showNotification("GPS tracking active! Drive safely.", "success");
+
+    // The trip is recorded from the first metre. The question about the gap can wait until then.
+    const missedTrip = findMissedTrip(data.vehicle, data.startOdo);
+    if (missedTrip) {
+      setMissedTripData(missedTrip);
+      setShowMissedTripAlert(true);
+    }
   };
 
-  const handleGpsEndTrigger = async () => {
-    const running = logbook.get().activeTrip;
+  /** Opens the review dialog. Everything that takes time, such as finding the addresses, happens while it is open. */
+  const handleGpsEndTrigger = () => {
+    // From now on the driver ends the trip, and not the timer that waits for the car to come back
+    stopDisconnectTimer();
+    const { activeTrip: running, unit } = logbook.get();
     if (!running) return;
+    takeOverAndroidDistance(running.id, true);
+    const trip = logbook.get().activeTrip ?? running;
     playTripEndTone();
     triggerHaptic('stop');
+    setEndingTrip({ id: trip.id, stop: trip.recording?.carGone ?? stopNow(trip, currentGpsLocation, unit) });
+  };
 
-    isEndingTripRef.current = true;
-    try {
-      // Ensure start location address is resolved before showing review dialog
-      if (isMissingAddress(running, 'start')) {
-        const found = await findAddresses(running, ['start']);
-        if (found) updateRunningTrip(running.id, trip => fillMissingAddresses(trip, found));
-      }
-
-      if (currentGpsLocation && currentGpsLocation.latitude !== 0) {
-        const addr = await reverseGeocode(currentGpsLocation.latitude, currentGpsLocation.longitude);
-        if (addr && !isPlaceholderAddress(addr)) {
-          setCurrentGpsLocation(prev => prev ? { ...prev, address: addr } : null);
-        }
-      }
-    } catch (e) {
-    } finally {
-      isEndingTripRef.current = false;
-    }
-
-    // Evaluate Home / Work purpose and pre-classify trip type
-    const hwConfig = getStoredHomeWorkConfig();
-    const endPoint = currentGpsLocation && currentGpsLocation.latitude !== 0 ? { ...currentGpsLocation } : undefined;
-    const hwEval = evaluateTripPurpose(running.startLocation, endPoint, hwConfig);
-    if (hwEval.recommendedType) {
-      updateRunningTrip(running.id, prev => ({
-        ...prev,
-        tripType: hwEval.recommendedType || prev.tripType,
-        notes: prev.notes || (hwEval.reason || undefined)
-      }));
-    }
-
-    setShowGpsEnd(true);
+  const handleResumeDriving = () => {
+    setEndingTrip(null);
+    if (!activeTrip?.recording?.carGone) return;
+    if (bluetoothConfig.autoEndTrip) startDisconnectTimer(); // the trip still ends by itself, unless the car comes back
+    else updateRunningTrip(activeTrip.id, trip => withCarGone(trip));
   };
 
   /** Returns false when the trip could not be saved. Then it goes on running. */
   const handleSaveGpsTrip = (completedTrip: Trip): boolean => {
-    if (pendingDisconnectTimerRef.current) {
-      clearTimeout(pendingDisconnectTimerRef.current);
-      pendingDisconnectTimerRef.current = null;
-    }
-    isDisconnectPendingRef.current = false;
-
-    // Enforce ATO Rule: If this trip is from or to Home and autoDetectHomeAsPersonal is active, classify as Personal!
-    const hwConfig = getStoredHomeWorkConfig();
-    const hwEval = evaluateTripPurpose(
-      completedTrip.startLocation || completedTrip.start?.location,
-      completedTrip.endLocation || completedTrip.end?.location,
-      hwConfig
-    );
-    let finalTripType = completedTrip.tripType || 'work';
-    let finalNotes = completedTrip.notes;
-    if (hwEval.isHomeTrip && hwConfig.autoDetectHomeAsPersonal && !hwConfig.itinerantWorkerMode) {
-      finalTripType = 'personal';
-      if (!finalNotes || finalNotes === 'General Business') {
-        finalNotes = hwEval.reason || 'Personal: Trip to/from Home';
-      }
-    }
-
-    const route = completedTrip.routeCoordinates || activeTrip?.routeCoordinates;
+    const route = completedTrip.routeCoordinates;
     const tripToSave: Trip = {
       ...completedTrip,
-      tripType: finalTripType,
-      notes: finalNotes,
       routeCoordinates: route && simplifyRoute(route, ROUTE_TOLERANCE),
       verificationStatus: completedTrip.verificationStatus || 'pending'
     };
     if (!addTrip(tripToSave)) return false;
 
-    setShowGpsEnd(false);
+    stopDisconnectTimer();
+    setEndingTrip(null);
     setLastFinishedTrip(tripToSave);
     setShowSuccessModal(true);
     showNotification(`Trip saved (${tripToSave.distance} ${distanceUnit}) — added to verification queue`, "success");
+    void findAddressesLater(tripToSave);
     return true;
+  };
+
+  /** Fills in the addresses that a saved trip is missing. With them, it can turn out to be one from or to home. */
+  const findAddressesLater = async (trip: Trip) => {
+    const found = await findMissingAddresses(trip);
+    if (!found) return;
+    updateTrips([trip.id], newest => {
+      const filled = fillMissingAddresses(newest, found);
+      return newest.verificationStatus === 'pending' ? classifyTrip(filled) : filled;
+    }, true);
   };
 
   const handlePassengerModeToggle = (val: boolean) => {
@@ -763,153 +674,90 @@ export default function App() {
     }
   };
 
-  const executeFinalizeBluetoothTrip = async () => {
-    const currentActive = logbook.get().activeTrip;
-    if (!currentActive) return;
-    if (currentActive.trackingMode === 'gps') {
-      if (bluetoothConfig.autoEndTrip) {
-        let bestDist = currentActive.distance || 0;
-        if (typeof (window as any).AndroidBridge?.getTrackedDistanceKm === 'function') {
-          try {
-            const nativeKm = (window as any).AndroidBridge.getTrackedDistanceKm();
-            if (typeof nativeKm === 'number' && nativeKm > 0) {
-              bestDist = Math.max(bestDist, convertDistance(nativeKm, 'km', distanceUnit));
-            }
-          } catch (e) {}
-        }
-        const finalDist = Math.round(bestDist * 10) / 10;
-        const currentLoc = currentGpsLocation;
-
-        // Discard 0 km accidental ignition cycles (< 60 seconds total duration, 0 km driven)
-        const startTimeMs = new Date(currentActive.start.timestamp).getTime();
-        const durationSec = Math.round((Date.now() - startTimeMs) / 1000);
-        if (finalDist === 0 && durationSec < 60) {
-          console.log("Ignition cycle false start (0.0 km, <60s) discarded cleanly without error.");
-          discardRunningTrip(currentActive.id);
-          return;
-        }
-
-        let endAddr = currentLoc?.address;
-        let foundStart: FoundAddresses | null = null;
-        isEndingTripRef.current = true;
-        try {
-          if ((!endAddr || isPlaceholderAddress(endAddr)) && currentLoc && currentLoc.latitude !== 0) {
-            endAddr = await reverseGeocode(currentLoc.latitude, currentLoc.longitude);
-          }
-          // Ensure start location address is resolved before saving
-          if (isMissingAddress(currentActive, 'start')) {
-            foundStart = await findAddresses(currentActive, ['start']);
-          }
-        } catch (e) {
-          console.warn('Could not look up the addresses on auto trip end', e);
-        } finally {
-          isEndingTripRef.current = false;
-        }
-
-        // The lookups can take a while. The driver may have edited the trip since, or ended it by hand.
-        const newest = logbook.get().activeTrip;
-        if (newest?.id !== currentActive.id) return;
-        const startLocToSave = locationOf(foundStart ? fillMissingAddresses(newest, foundStart) : newest, 'start');
-        const endPointToSave = currentLoc ? { ...currentLoc, address: endAddr } : undefined;
-
-        // Auto-detect trip purpose: ATO rule for Home trips = Personal
-        const hwConfig = getStoredHomeWorkConfig();
-        const hwEval = evaluateTripPurpose(startLocToSave, endPointToSave, hwConfig);
-        let finalTripType = newest.tripType || 'work';
-        let finalNotes = newest.notes;
-
-        if (hwEval.recommendedType) {
-          finalTripType = hwEval.recommendedType;
-          if (!finalNotes && hwEval.reason) {
-            finalNotes = hwEval.reason;
-          }
-        }
-
-        const completedTrip: Trip = {
-          ...newest,
-          status: 'completed',
-          distance: finalDist,
-          tripType: finalTripType,
-          notes: finalNotes,
-          start: {
-            ...newest.start,
-            location: startLocToSave
-          },
-          startLocation: startLocToSave,
-          end: {
-            value: newest.start.value + Math.round(finalDist),
-            timestamp: new Date().toISOString(),
-            location: endPointToSave
-          },
-          endLocation: endPointToSave
-        };
-
-        if (!handleSaveGpsTrip(completedTrip)) return;
-        playTripEndTone();
-        triggerHaptic('stop');
-
-        const disconnectMsg = (hwEval.isHomeTrip && hwConfig.autoDetectHomeAsPersonal)
-          ? `🚗 Car Disconnected — Saved as Personal (Home Commute, ${finalDist} ${distanceUnit})`
-          : `🚗 Car Disconnected — Trip saved (${finalDist} ${distanceUnit})`;
-        showNotification(disconnectMsg, 'success');
-
-        // Check if vehicle has reached monthly calibration threshold
-        const targetVehicle = completedTrip.registrationNumber || bluetoothConfig.vehicleReg || vehicles[0];
-        if (targetVehicle) {
-          const calibStatus = getVehicleCalibrationStatus(targetVehicle, trips);
-          if (calibStatus.isOverdue) {
-            setTimeout(() => {
-              sendCalibrationReminderNotification(targetVehicle, calibStatus.daysSinceLastCalibration);
-              showNotification(
-                `⚠️ ${targetVehicle} is due for monthly odometer calibration (${calibStatus.daysSinceLastCalibration} days since last sync)`,
-                'error'
-              );
-            }, 1200);
-          }
-        }
-      } else {
-        handleGpsEndTrigger();
-        showNotification("🚗 Car Disconnected — Review and save your trip", "success");
-
-        const targetVehicle = currentActive.registrationNumber || bluetoothConfig.vehicleReg || vehicles[0];
-        if (targetVehicle) {
-          const calibStatus = getVehicleCalibrationStatus(targetVehicle, trips);
-          if (calibStatus.isOverdue) {
-            setTimeout(() => {
-              sendCalibrationReminderNotification(targetVehicle, calibStatus.daysSinceLastCalibration);
-            }, 1200);
-          }
-        }
-      }
-    } else {
-      handleEndTripClick();
-    }
+  const remindOfCalibration = (vehicle: string | undefined, isShown: boolean) => {
+    const targetVehicle = vehicle || bluetoothConfig.vehicleReg || vehicles[0];
+    if (!targetVehicle) return;
+    // Check if vehicle has reached monthly calibration threshold
+    const calibStatus = getVehicleCalibrationStatus(targetVehicle, trips);
+    if (!calibStatus.isOverdue) return;
+    setTimeout(() => {
+      sendCalibrationReminderNotification(targetVehicle, calibStatus.daysSinceLastCalibration);
+      if (!isShown) return;
+      showNotification(
+        `⚠️ ${targetVehicle} is due for monthly odometer calibration (${calibStatus.daysSinceLastCalibration} days since last sync)`,
+        'error'
+      );
+    }, 1200);
   };
 
-  const handleStartBluetoothTrip = async (customVehicle?: string, triggeredByDevice?: string, macAddress?: string) => {
+  /** Ends a trip whose car is gone, without asking. An open review dialog closes. Returns false when it could not be saved. */
+  const endCarTrip = (trip: Trip, stop: TripStop): boolean => {
+    const reviewedTrip = reviewedTripRef.current;
+    // Discard 0 km accidental ignition cycles (< 60 seconds total duration, 0 km driven)
+    if (isFalseStart(trip, stop, distanceUnit) && !reviewedTrip?.distance) {
+      console.log("Ignition cycle false start (0.0 km, <60s) discarded cleanly without error.");
+      return discardRunningTrip(trip.id);
+    }
+
+    const completedTrip = reviewedTrip ?? finishTrip(trip, stop, distanceUnit);
+    if (!handleSaveGpsTrip(completedTrip)) return false;
+    playTripEndTone();
+    triggerHaptic('stop');
+
+    const { distance, startLocation, endLocation, registrationNumber } = completedTrip;
+    const isHomeRule = !trip.isTypeChosen && evaluateTripPurpose(startLocation, endLocation).recommendedType === 'personal';
+    showNotification(
+      isHomeRule
+        ? `🚗 Car Disconnected — Saved as Personal (Home Commute, ${distance} ${distanceUnit})`
+        : `🚗 Car Disconnected — Trip saved (${distance} ${distanceUnit})`,
+      'success'
+    );
+    remindOfCalibration(registrationNumber, true);
+    return true;
+  };
+
+  /** The car did not come back during the grace period. */
+  const executeFinalizeBluetoothTrip = () => {
+    const running = logbook.get().activeTrip;
+    if (!running) return;
+    if (running.trackingMode !== 'gps') {
+      handleEndTripClick();
+      return;
+    }
+    const stop = running.recording?.carGone;
+    if (!stop) return; // it did, and another tab has noticed
+    if (bluetoothConfig.autoEndTrip) {
+      endCarTrip(running, stop);
+      return;
+    }
+    handleGpsEndTrigger();
+    showNotification("🚗 Car Disconnected — Review and save your trip", "success");
+    remindOfCalibration(running.registrationNumber, false);
+  };
+
+  const handleStartBluetoothTrip = (customVehicle?: string, triggeredByDevice?: string, macAddress?: string) => {
     if (passengerMode) {
       showNotification("Passenger Mode is active. Auto-tracking skipped to prevent logging passenger travel.", "error");
       return;
     }
 
-    // 1. If an engine crank disconnect grace period was counting down, cancel it immediately!
-    // The car engine has successfully started and Bluetooth has re-established.
-    if (pendingDisconnectTimerRef.current) {
-      clearTimeout(pendingDisconnectTimerRef.current);
-      pendingDisconnectTimerRef.current = null;
-      isDisconnectPendingRef.current = false;
-      console.log("🚗 Bluetooth re-established during engine start/crank grace period. Drive continuing seamlessly without error.");
-      showNotification("🚗 Bluetooth re-established — engine running, drive continuing seamlessly.", "success");
-      return;
-    }
-
-    // 2. If already tracking, ignore redundant/reconnection connect signals quietly without showing error
     const running = logbook.get().activeTrip;
-    if (running) {
-      console.log("Bluetooth connect signal received while drive is already active. Ignoring duplicate without error.");
-      // In the Android app, the phone makes its own record of the drive from now on
-      if (running.triggerSource !== 'bluetooth' && !running.carConnectedAt) {
-        updateRunningTrip(running.id, trip => ({ ...trip, carConnectedAt: new Date().toISOString() }));
+    const carGone = running?.recording?.carGone;
+    const isInGracePeriod = !!pendingDisconnectTimerRef.current;
+    stopDisconnectTimer();
+
+    if (running && carGone && Date.now() - Date.parse(carGone.time) > graceSeconds * 1000) {
+      // 1. The drive before is over, and the next one begins. The page was closed or asleep when the grace period
+      // ended, or the driver has not finished reviewing the trip.
+      if (!endCarTrip(running, carGone)) return;
+    } else if (running) {
+      // 2. If already tracking, ignore redundant/reconnection connect signals quietly without showing error
+      const { unit } = logbook.get();
+      updateRunningTrip(running.id, trip => connectCar(trip.recording?.carGone ? withCarGone(trip) : trip, unit));
+      if (isInGracePeriod) {
+        // The car engine has successfully started and Bluetooth has re-established.
+        console.log("🚗 Bluetooth re-established during engine start/crank grace period. Drive continuing seamlessly without error.");
+        showNotification("🚗 Bluetooth re-established — engine running, drive continuing seamlessly.", "success");
       }
       return;
     }
@@ -936,164 +784,49 @@ export default function App() {
     const targetVehicle = (allocatedVehicle || bluetoothConfig.vehicleReg || vehicles[0] || 'MY-CAR').toUpperCase();
     updateVehiclesList(targetVehicle);
 
-    const startOdo = getLastKnownOdoForVehicle(targetVehicle) || 0;
-    let targetTripType = allocatedTripType;
-    const tripId = crypto.randomUUID();
-
-    let startLoc: LocationPoint = {
-      latitude: 0,
-      longitude: 0,
-      timestamp: new Date().toISOString(),
-      address: 'Acquiring GPS location...'
-    };
-
-    try {
-      const pos = await getCurrentPosition(highAccuracy);
-      const lat = pos.coords.latitude;
-      const lon = pos.coords.longitude;
-      const acc = pos.coords.accuracy;
-
-      startLoc = {
-        latitude: lat,
-        longitude: lon,
-        accuracy: acc,
-        timestamp: new Date().toISOString(),
-        address: `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`
-      };
-
-      // Fast reverse geocode attempt (up to 1.8s) so trip starts with human-readable address immediately
-      try {
-        const quickAddr = await Promise.race([
-          reverseGeocode(lat, lon),
-          new Promise<string>((_, reject) => setTimeout(() => reject(new Error('timeout')), 1800))
-        ]);
-        if (quickAddr && !isPlaceholderAddress(quickAddr)) {
-          startLoc.address = quickAddr;
-        }
-      } catch (e) {
-        // Will be updated via background resolution
-      }
-
-      // Check if starting at Home: auto-detect as 'personal' under ATO commute rules (unless itinerant worker mode is enabled)
-      const hwConfig = getStoredHomeWorkConfig();
-      if (hwConfig.autoDetectHomeAsPersonal && !hwConfig.itinerantWorkerMode && isLocationMatch(startLoc, hwConfig.home)) {
-        targetTripType = 'personal';
-      }
-
-      // Background resolution ensures activeTrip is updated whenever reverse geocoding finishes
-      reverseGeocode(lat, lon).then(addr => {
-        if (addr && !isPlaceholderAddress(addr)) {
-          const freshConfig = getStoredHomeWorkConfig();
-          const freshResolvedLoc: LocationPoint = {
-            latitude: lat,
-            longitude: lon,
-            accuracy: acc,
-            timestamp: new Date().toISOString(),
-            address: addr
-          };
-          const freshEval = evaluateTripPurpose(freshResolvedLoc, null, freshConfig);
-
-          setCurrentGpsLocation(prev => prev ? { ...prev, address: addr } : freshResolvedLoc);
-          updateRunningTrip(tripId, prev => {
-            const updatedType = (freshEval.isHomeTrip && freshConfig.autoDetectHomeAsPersonal && !freshConfig.itinerantWorkerMode)
-              ? 'personal'
-              : prev.tripType;
-            return {
-              ...prev,
-              tripType: updatedType,
-              startLocation: {
-                ...(prev.startLocation || startLoc),
-                latitude: lat,
-                longitude: lon,
-                address: addr
-              },
-              start: {
-                ...prev.start,
-                location: {
-                  ...(prev.start?.location || startLoc),
-                  latitude: lat,
-                  longitude: lon,
-                  address: addr
-                }
-              }
-            };
-          });
-        }
-      }).catch(err => {
-        console.warn("Background reverse geocode failed on auto-start:", err);
-      });
-
-    } catch (err) {
-      console.warn("Could not get initial GPS location for Bluetooth trip", err);
-    }
-
-    const newTrip: Trip = {
-      id: tripId,
+    // The trip starts at once, so that the car can also end it at once. The first exact position is its start.
+    const timestamp = new Date().toISOString();
+    const startLocation: LocationPoint = { latitude: 0, longitude: 0, timestamp, address: 'Acquiring GPS location...' };
+    const isStarted = startTrip({
+      id: crypto.randomUUID(),
       start: {
-        value: startOdo,
-        timestamp: new Date().toISOString(),
-        location: startLoc
+        value: lastOdometer(logbook.get().trips, targetVehicle) || 0,
+        timestamp,
+        location: startLocation
       },
       distance: 0,
       status: 'active',
-      tripType: targetTripType,
+      tripType: allocatedTripType,
       registrationNumber: targetVehicle,
       trackingMode: 'gps',
       triggerSource: 'bluetooth',
-      startLocation: startLoc
-    };
-
-    if (!startTrip(newTrip)) return;
-    setGpsDurationSeconds(0);
-    setCurrentGpsSpeed(0);
-    setCurrentGpsLocation(startLoc);
+      startLocation
+    });
+    if (!isStarted) return;
+    setShowSuccessModal(false); // it asks whether to start the next trip
     playTripStartTone();
     triggerHaptic('start');
 
-    const hwConfigOnStart = getStoredHomeWorkConfig();
-    const isHomeStart = hwConfigOnStart.autoDetectHomeAsPersonal && !hwConfigOnStart.itinerantWorkerMode && isLocationMatch(startLoc, hwConfigOnStart.home);
     const devLabel = matchedDeviceName ? ` (${matchedDeviceName})` : '';
-    const startMsg = isHomeStart
-      ? `🚗 Connected to Car${devLabel}! Auto-tracking started for ${targetVehicle} (Home: Personal Commute)`
-      : hwConfigOnStart.itinerantWorkerMode && isLocationMatch(startLoc, hwConfigOnStart.home)
-        ? `🚗 Connected to Car${devLabel}! Auto-tracking started for ${targetVehicle} (Itinerant Worker Mode: Home travel claimable)`
-        : `🚗 Connected to Car${devLabel}! Auto-tracking started for ${targetVehicle}`;
-    showNotification(startMsg, "success");
+    showNotification(`🚗 Connected to Car${devLabel}! Auto-tracking started for ${targetVehicle}`, "success");
   };
 
-  const handleEndBluetoothTrip = async (isForced: boolean = false) => {
+  const handleEndBluetoothTrip = () => {
+    const { activeTrip: running, unit } = logbook.get();
     // If no active trip, quietly return without showing any error alert
-    if (!logbook.get().activeTrip) {
-      return;
-    }
+    if (!running) return;
 
-    const graceSeconds = bluetoothConfig.disconnectGracePeriodSeconds ?? 35;
+    if (running.trackingMode === 'gps' && !running.recording?.carGone) {
+      takeOverAndroidDistance(running.id, true);
+      updateRunningTrip(running.id, trip => withCarGone(trip, stopNow(trip, currentGpsLocation, unit)));
+    }
+    // The driver is reviewing the trip. It ends with a tap on Save, and not while the driver is typing.
+    if (showGpsEnd || pendingDisconnectTimerRef.current) return;
 
     // If auto-disconnect happened and grace period is active, hold the trip before ending
     // to absorb engine cranking / starter motor power drop when starting the car
-    if (!isForced && graceSeconds > 0) {
-      if (pendingDisconnectTimerRef.current) {
-        return; // Already holding grace period
-      }
-
-      isDisconnectPendingRef.current = true;
-      console.log(`🛑 Bluetooth link dropped. Holding active drive for ${graceSeconds}s engine-crank grace period...`);
-
-      pendingDisconnectTimerRef.current = setTimeout(async () => {
-        pendingDisconnectTimerRef.current = null;
-        isDisconnectPendingRef.current = false;
-        await latest.current.finalizeBluetoothTrip();
-      }, graceSeconds * 1000);
-      return;
-    }
-
-    // If forced (manual button) or grace period disabled: clear timer and finalize immediately
-    if (pendingDisconnectTimerRef.current) {
-      clearTimeout(pendingDisconnectTimerRef.current);
-      pendingDisconnectTimerRef.current = null;
-    }
-    isDisconnectPendingRef.current = false;
-    await executeFinalizeBluetoothTrip();
+    console.log(`🛑 Bluetooth link dropped. Holding active drive for ${graceSeconds}s engine-crank grace period...`);
+    startDisconnectTimer();
   };
 
   const handleOpenTripMap = (trip: Trip) => {
@@ -1183,22 +916,13 @@ export default function App() {
 
     if (scannerMode === 'start') {
       // --- MISSED TRIP DETECTION LOGIC ---
-      if (registrationNumber) { 
-        const lastEnd = lastTrip(trips, registrationNumber)?.end;
-        const lastOdo = lastOdometer(trips, registrationNumber);
-        if (lastEnd && lastOdo && value > lastOdo) {
-            setPendingStartTrip({ value, imageUrl, notes, clientName, tripType, registrationNumber });
-            setMissedTripData({
-              gap: value - lastOdo,
-              lastOdo,
-              currentOdo: value,
-              vehicle: registrationNumber,
-              lastTime: lastEnd.timestamp
-            });
-            setShowScanner(false);
-            setShowMissedTripAlert(true);
-            return;
-        }
+      const missedTrip = registrationNumber && findMissedTrip(registrationNumber, value);
+      if (missedTrip) {
+        setPendingStartTrip({ value, imageUrl, notes, clientName, tripType, registrationNumber });
+        setMissedTripData(missedTrip);
+        setShowScanner(false);
+        setShowMissedTripAlert(true);
+        return;
       }
 
       createNewActiveTrip({ value, imageUrl, notes, clientName, tripType, registrationNumber });
@@ -1273,6 +997,7 @@ export default function App() {
   const handleChainTrip = () => {
       setShowSuccessModal(false);
       if (lastFinishedTrip && lastFinishedTrip.end) {
+          setNextVehicle(lastFinishedTrip.registrationNumber);
           if (trackingMode === 'gps') {
               setShowGpsStart(true);
           } else {
@@ -1293,7 +1018,7 @@ export default function App() {
 
   const handleAddMissedTrip = () => {
       setShowMissedTripAlert(false);
-      if (!missedTripData || !pendingStartTrip) return;
+      if (!missedTripData) return;
       
       const gapTrip: Trip = {
           id: crypto.randomUUID(),
@@ -1304,8 +1029,8 @@ export default function App() {
           },
           end: {
               value: missedTripData.currentOdo,
-              timestamp: new Date().toISOString(),
-              imageUrl: pendingStartTrip.imageUrl 
+              timestamp: activeTrip?.start.timestamp ?? new Date().toISOString(), // a GPS trip is running already
+              imageUrl: pendingStartTrip?.imageUrl
           },
           distance: missedTripData.gap,
           tripType: 'work',
@@ -1336,14 +1061,8 @@ export default function App() {
   };
 
   const confirmAbortTrip = (id: string) => {
-    if (pendingDisconnectTimerRef.current) {
-      clearTimeout(pendingDisconnectTimerRef.current);
-      pendingDisconnectTimerRef.current = null;
-    }
-    isDisconnectPendingRef.current = false;
-
+    stopDisconnectTimer();
     discardRunningTrip(id);
-    setShowGpsEnd(false);
     showNotification("Trip discarded successfully", "success");
   };
 
@@ -1560,7 +1279,7 @@ export default function App() {
     const bridge = (window as any).AndroidBridge;
     if (typeof bridge?.getCompletedNativeTrips !== 'function') return;
     // Android lists a drive before the app has ended its own trip of it. The app's trip goes first.
-    if (isDisconnectPendingRef.current || isEndingTripRef.current || (showGpsEnd && activeTrip)) return;
+    if (pendingDisconnectTimerRef.current || showGpsEnd) return;
     try {
       const raw = bridge.getCompletedNativeTrips();
       const drives = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -1570,7 +1289,8 @@ export default function App() {
       const isSaved = saveChange(now => {
         const result = addNativeDrives(now, drives, {
           vehicle: bluetoothConfig.vehicleReg || vehicles[0] || 'MY-CAR',
-          tripType: bluetoothConfig.defaultTripType || 'work'
+          tripTypeOf: vehicle => getTripTypeForVehicle(vehicle, bluetoothConfig),
+          homeWork: getStoredHomeWorkConfig()
         });
         added = result.added;
         return { trips: result.trips, activeTrip: result.activeTrip };
@@ -1688,6 +1408,12 @@ export default function App() {
   useEffect(() => {
     latest.current.syncNativeTrips();
   }, [trips, activeTrip, showGpsEnd]);
+
+  // The page was closed or reloaded while it waited for the car to come back
+  useEffect(() => {
+    const carGone = logbook.get().activeTrip?.recording?.carGone;
+    if (carGone) startDisconnectTimer(Date.parse(carGone.time) + graceSeconds * 1000 - Date.now());
+  }, []);
 
   // Sync current preferences to native Android shared preferences if running in native app
   useEffect(() => {
@@ -2135,6 +1861,7 @@ export default function App() {
         }}
         onAddMissed={handleAddMissedTrip}
         onIgnore={handleIgnoreMissedTrip}
+        isNextTripWaiting={!!pendingStartTrip}
         data={missedTripData}
         distanceUnit={distanceUnit}
       />
@@ -2181,22 +1908,23 @@ export default function App() {
           vehicles={vehicles}
           onAddVehicle={updateVehiclesList}
           lastKnownOdoForVehicle={getLastKnownOdoForVehicle}
+          preferredVehicle={nextVehicle}
           distanceUnit={distanceUnit}
         />
       )}
 
       {/* GPS End Modal */}
-      {showGpsEnd && activeTrip && (
+      {activeTrip && endingTrip?.id === activeTrip.id && (
         <GpsEndModal
-          isOpen={showGpsEnd}
+          key={activeTrip.id}
           trip={activeTrip}
-          trackedDistance={activeTrip.distance || 0}
-          durationSeconds={gpsDurationSeconds}
-          endLocation={currentGpsLocation}
+          stop={endingTrip.stop}
           distanceUnit={distanceUnit}
           allTrips={trips}
           onSave={handleSaveGpsTrip}
-          onCancel={() => setShowGpsEnd(false)}
+          onCancel={handleResumeDriving}
+          reviewedTripRef={reviewedTripRef}
+          showNotification={showNotification}
         />
       )}
 
@@ -2208,6 +1936,7 @@ export default function App() {
           onCancel={handleCancelScan}
           initialData={scannerMode === 'end' ? activeTrip : null}
           vehicles={vehicles}
+          selectedVehicle={scannerMode === 'start' ? nextVehicle : undefined}
           onAddVehicle={updateVehiclesList}
           distanceUnit={distanceUnit}
           prefilledValue={prefilledStartValue}
@@ -2224,6 +1953,7 @@ export default function App() {
         vehicles={vehicles}
         distanceUnit={distanceUnit}
         allTrips={trips}
+        showNotification={showNotification}
       />
       
       {/* Settings Modal */}
@@ -2287,7 +2017,7 @@ export default function App() {
           onAddVehicle={updateVehiclesList}
           isTripActive={!!activeTrip}
           onSimulateConnect={(v, d, mac) => handleStartBluetoothTrip(v, d, mac)}
-          onSimulateDisconnect={() => handleEndBluetoothTrip()}
+          onSimulateDisconnect={() => latest.current.endBluetoothTrip()} // a beacon calls it long after it was paired
           showNotification={showNotification}
         />
       )}

@@ -13,7 +13,7 @@ export interface DataSharingEntry {
 export const DATA_SHARING: DataSharingEntry[] = [
   {
     title: 'Street addresses',
-    text: "The app sends coordinates to Esri to get a street address. It does this during a GPS trip, when you look up a place, and at start-up for trips that have no address yet. If Esri has no answer, it asks OpenStreetMap, Photon and BigDataCloud, also through the app's own server. The Android app first asks the phone's address service, which is normally Google's.",
+    text: "The app sends coordinates to Esri to get a street address. It does this during and after a GPS trip, when you look up a place, and at start-up for trips that have no address yet. If Esri has no answer, it asks OpenStreetMap, Photon and BigDataCloud, also through the app's own server. The Android app first asks the phone's address service, which is normally Google's.",
     hosts: ['geocode.arcgis.com', 'nominatim.openstreetmap.org', 'photon.komoot.io', 'api.bigdatacloud.net']
   },
   {

@@ -2,23 +2,28 @@ import React, { useState, useEffect } from 'react';
 import { X, Navigation, Car, Briefcase, User, MapPin, Gauge, AlertCircle, Loader2, Plus, Check, RefreshCw, Compass } from 'lucide-react';
 import { LocationPoint } from '../types';
 import { getCurrentPosition, reverseGeocode, playTripStartTone, triggerHaptic } from '../services/gpsService';
-import { getStoredHomeWorkConfig, isLocationMatch } from '../services/locationConfigService';
+import { fixFrom, isExactPlace, placeFrom } from '../services/liveTrip';
+import { evaluateTripPurpose } from '../services/locationConfigService';
 import { getEnabledTripReasons } from '../services/tripReasonsService';
+
+export interface GpsTripStart {
+  startOdo: number;
+  vehicle: string;
+  tripType: 'work' | 'personal';
+  isTypeChosen: boolean; // The driver has tapped the type
+  clientName: string;
+  notes: string;
+  startLocation: LocationPoint;
+}
 
 interface GpsStartModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onStartGpsTrip: (data: {
-    startOdo: number;
-    vehicle: string;
-    tripType: 'work' | 'personal';
-    clientName: string;
-    notes: string;
-    startLocation: LocationPoint;
-  }) => void;
+  onStartGpsTrip: (data: GpsTripStart) => void;
   vehicles: string[];
   onAddVehicle: (reg: string) => void;
   lastKnownOdoForVehicle: (reg: string) => number | null;
+  preferredVehicle?: string; // The car of the trip before, when this one follows it directly
   distanceUnit: 'km' | 'mi';
 }
 
@@ -29,11 +34,12 @@ export const GpsStartModal: React.FC<GpsStartModalProps> = ({
   vehicles,
   onAddVehicle,
   lastKnownOdoForVehicle,
+  preferredVehicle,
   distanceUnit
 }) => {
   const [selectedVehicle, setSelectedVehicle] = useState<string>('');
-  const [startOdo, setStartOdo] = useState<string>('');
-  const [tripType, setTripType] = useState<'work' | 'personal'>('work');
+  const [typedOdo, setTypedOdo] = useState<string | null>(null);
+  const [tappedType, setTappedType] = useState<'work' | 'personal' | null>(null);
   const [clientName, setClientName] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
   const [quickReasons, setQuickReasons] = useState(() => getEnabledTripReasons());
@@ -49,93 +55,68 @@ export const GpsStartModal: React.FC<GpsStartModalProps> = ({
   const [isAddingVehicle, setIsAddingVehicle] = useState(false);
   const [newVehicleInput, setNewVehicleInput] = useState('');
 
-  const acquireLocation = (highAcc: boolean = true) => {
+  const acquireLocation = () => {
     setIsLocating(true);
     setGpsError(null);
 
-    getCurrentPosition(highAcc)
+    getCurrentPosition()
       .then(async (pos) => {
-        const { latitude, longitude, accuracy } = pos.coords;
-        let address = '';
-        try {
-          address = await reverseGeocode(latitude, longitude);
-        } catch {
-          address = `${latitude.toFixed(4)}°, ${longitude.toFixed(4)}°`;
-        }
-
-        const locPoint = {
-          latitude,
-          longitude,
-          accuracy,
-          address: address || `${latitude.toFixed(4)}°, ${longitude.toFixed(4)}°`,
-          timestamp: new Date().toISOString()
-        };
-        setCurrentLocation(locPoint);
+        const place = placeFrom(fixFrom(pos));
         setIsLocating(false);
-
-        // Auto-detect Home origin: if starting from Home and autoDetectHomeAsPersonal is active, default to Personal (ATO Commute Rule)
-        const hwConfig = getStoredHomeWorkConfig();
-        if (hwConfig.autoDetectHomeAsPersonal && isLocationMatch(locPoint, hwConfig.home)) {
-          setTripType('personal');
-        } else if (hwConfig.itinerantWorkerMode && !hwConfig.autoDetectHomeAsPersonal && isLocationMatch(locPoint, hwConfig.home)) {
-          setTripType('work');
-        } else if (hwConfig.autoDetectWorkAsBusiness && isLocationMatch(locPoint, hwConfig.work)) {
-          setTripType('work');
+        if (!isExactPlace(place)) {
+          setCurrentLocation((current) => (isExactPlace(current) ? current : place));
+          return;
         }
+        setCurrentLocation(place);
+        const address = await reverseGeocode(place.latitude, place.longitude);
+        // A retry can have found another place in the meantime
+        setCurrentLocation((current) => (current === place ? { ...place, address } : current));
       })
       .catch((err) => {
         console.warn('GPS location error:', err);
-        const errMsg = err?.message || 'Unable to retrieve GPS coordinates.';
-        setGpsError(errMsg);
+        setGpsError(err?.message || 'Unable to retrieve GPS coordinates.');
         setIsLocating(false);
-
-        // Fallback default coordinates so trip can still start
-        setCurrentLocation((prev) => prev || {
-          latitude: 0,
-          longitude: 0,
-          accuracy: 100,
-          address: 'Current Location (Pending GPS lock)',
-          timestamp: new Date().toISOString()
-        });
       });
   };
 
-  // Initial setup when modal opens
+  // Initial setup when modal opens. A car that is added while it is open must not reset what the driver has entered.
   useEffect(() => {
     if (!isOpen) return;
 
-    // Pick first vehicle or current
-    const defaultVehicle = vehicles.length > 0 ? vehicles[0] : '';
-    setSelectedVehicle(defaultVehicle);
-
-    if (defaultVehicle) {
-      const lastOdo = lastKnownOdoForVehicle(defaultVehicle);
-      setStartOdo(lastOdo ? lastOdo.toString() : '0');
-    } else {
-      setStartOdo('0');
-    }
-
+    setSelectedVehicle(preferredVehicle && vehicles.includes(preferredVehicle) ? preferredVehicle : vehicles[0] ?? '');
+    setTypedOdo(null);
+    setTappedType(null);
     setClientName('');
     setNotes('');
     setQuickReasons(getEnabledTripReasons());
     setShowManualLocation(false);
-    acquireLocation(true);
-  }, [isOpen, vehicles]);
+    acquireLocation();
+  }, [isOpen]);
 
-  // When vehicle changes, update suggested starting odometer
+  // The last trip of the car gives the starting odometer until the driver types one
+  const startOdo = typedOdo ?? String(lastKnownOdoForVehicle(selectedVehicle) ?? 0);
+
+  // Without an exact position, the trip starts at the first one that comes after the tap on Start
+  const isExact = isExactPlace(currentLocation);
+  const typedAddress = manualAddressInput.trim();
+  const startLocation: LocationPoint = isExact
+    ? { ...currentLocation, address: typedAddress || currentLocation.address }
+    : { latitude: 0, longitude: 0, address: typedAddress || 'Acquiring GPS location...' };
+
+  // The home and work rules decide the type until the driver taps one
+  const purpose = evaluateTripPurpose(startLocation);
+  const tripType = tappedType ?? purpose.recommendedType ?? 'work';
+
   const handleVehicleChange = (reg: string) => {
     setSelectedVehicle(reg);
-    const lastOdo = lastKnownOdoForVehicle(reg);
-    if (lastOdo !== null && lastOdo > 0) {
-      setStartOdo(lastOdo.toString());
-    }
+    if (lastKnownOdoForVehicle(reg)) setTypedOdo(null); // it was typed for another car
   };
 
   const handleAddNewVehicle = () => {
     if (newVehicleInput.trim()) {
       const formatted = newVehicleInput.trim().toUpperCase();
       onAddVehicle(formatted);
-      setSelectedVehicle(formatted);
+      handleVehicleChange(formatted);
       setNewVehicleInput('');
       setIsAddingVehicle(false);
     }
@@ -148,15 +129,6 @@ export const GpsStartModal: React.FC<GpsStartModalProps> = ({
       return;
     }
 
-    const loc: LocationPoint = {
-      ...(currentLocation || {
-        latitude: 0,
-        longitude: 0,
-        timestamp: new Date().toISOString()
-      }),
-      address: manualAddressInput.trim() || currentLocation?.address || 'Current Location'
-    };
-
     playTripStartTone();
     triggerHaptic('start');
 
@@ -164,9 +136,10 @@ export const GpsStartModal: React.FC<GpsStartModalProps> = ({
       startOdo: odoValue,
       vehicle: selectedVehicle,
       tripType,
+      isTypeChosen: tappedType !== null,
       clientName: clientName.trim(),
       notes: notes.trim(),
-      startLocation: loc
+      startLocation: { timestamp: new Date().toISOString(), ...startLocation }
     });
   };
 
@@ -204,13 +177,13 @@ export const GpsStartModal: React.FC<GpsStartModalProps> = ({
                   {isLocating ? (
                     <Loader2 size={18} className="animate-spin text-indigo-600" />
                   ) : (
-                    <MapPin size={18} className={currentLocation?.latitude !== 0 ? "text-emerald-600" : "text-amber-500"} />
+                    <MapPin size={18} className={isExact ? "text-emerald-600" : "text-amber-500"} />
                   )}
                 </div>
                 <div className="flex-1 text-xs">
-                  <div className="font-semibold text-gray-800 flex items-center justify-between">
+                  <div className="font-semibold text-gray-800 flex items-center justify-between gap-2">
                     <span>GPS Coordinates</span>
-                    {currentLocation?.accuracy && currentLocation.accuracy < 2000 && (
+                    {!!currentLocation?.accuracy && (
                       <span className="text-[10px] font-mono font-normal text-indigo-600 bg-white px-1.5 py-0.5 rounded border border-indigo-100">
                         ±{Math.round(currentLocation.accuracy)}m accuracy
                       </span>
@@ -219,9 +192,9 @@ export const GpsStartModal: React.FC<GpsStartModalProps> = ({
                   <p className="text-gray-700 mt-0.5 font-medium leading-snug">
                     {isLocating
                       ? 'Acquiring GPS coordinates...'
-                      : currentLocation?.address || (currentLocation?.latitude ? `${currentLocation.latitude.toFixed(4)}°, ${currentLocation.longitude.toFixed(4)}°` : 'Location pending')}
+                      : isExact ? currentLocation.address : currentLocation ? 'Approximate position only' : 'Location pending'}
                   </p>
-                  {currentLocation && currentLocation.latitude !== 0 && (
+                  {isExact && (
                     <p className="text-[10px] font-mono text-gray-400 mt-0.5">
                       Lat: {currentLocation.latitude.toFixed(5)}, Lon: {currentLocation.longitude.toFixed(5)}
                     </p>
@@ -231,7 +204,7 @@ export const GpsStartModal: React.FC<GpsStartModalProps> = ({
 
               <button
                 type="button"
-                onClick={() => acquireLocation(false)}
+                onClick={acquireLocation}
                 title="Retry GPS Fix"
                 className="p-1.5 text-indigo-600 hover:bg-white/80 rounded-lg border border-indigo-200 transition shrink-0 ml-1"
               >
@@ -239,14 +212,14 @@ export const GpsStartModal: React.FC<GpsStartModalProps> = ({
               </button>
             </div>
 
-            {gpsError && (
+            {!isLocating && !isExact && (
               <div className="bg-amber-100/70 border border-amber-200/90 rounded-lg p-2 text-[10.5px] text-amber-900 space-y-1">
                 <div className="flex items-center space-x-1 font-semibold">
                   <AlertCircle size={12} className="text-amber-700 shrink-0" />
-                  <span>GPS Notice: {gpsError}</span>
+                  <span>GPS Notice: {gpsError ?? 'There is no exact position yet.'}</span>
                 </div>
                 <p className="text-gray-600 leading-tight">
-                  Ensure phone Location is turned on and your browser or app has permission. You can still tap Start below — GPS will automatically lock once movement begins.
+                  Ensure phone Location is turned on and your browser or app has permission. You can still tap Start below. The first exact position is then saved as the start.
                 </p>
                 {!showManualLocation && (
                   <button
@@ -344,7 +317,7 @@ export const GpsStartModal: React.FC<GpsStartModalProps> = ({
             <input
               type="number"
               value={startOdo}
-              onChange={(e) => setStartOdo(e.target.value)}
+              onChange={(e) => setTypedOdo(e.target.value)}
               placeholder="0"
               className="w-full px-3 py-2.5 text-base font-mono font-bold bg-gray-50 border border-gray-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
             />
@@ -359,7 +332,7 @@ export const GpsStartModal: React.FC<GpsStartModalProps> = ({
               <label className="text-xs font-bold text-gray-700 uppercase tracking-wider block">
                 Trip Purpose
               </label>
-              {currentLocation && isLocationMatch(currentLocation, getStoredHomeWorkConfig().home) && (
+              {purpose.isHomeTrip && purpose.recommendedType === 'personal' && (
                 <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full">
                   🏠 At Home (ATO Commute: Personal)
                 </span>
@@ -368,7 +341,7 @@ export const GpsStartModal: React.FC<GpsStartModalProps> = ({
             <div className="grid grid-cols-2 gap-2 bg-gray-100 p-1 rounded-xl">
               <button
                 type="button"
-                onClick={() => setTripType('work')}
+                onClick={() => setTappedType('work')}
                 className={`py-2 text-xs font-bold rounded-lg transition-all flex items-center justify-center ${
                   tripType === 'work'
                     ? 'bg-white text-indigo-600 shadow-sm'
@@ -380,7 +353,7 @@ export const GpsStartModal: React.FC<GpsStartModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setTripType('personal')}
+                onClick={() => setTappedType('personal')}
                 className={`py-2 text-xs font-bold rounded-lg transition-all flex items-center justify-center ${
                   tripType === 'personal'
                     ? 'bg-white text-green-700 shadow-sm'

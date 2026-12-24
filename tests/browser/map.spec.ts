@@ -65,4 +65,5 @@ test('a change on the map of a running trip changes that trip, and logs none', a
   await page.getByRole('button', { name: 'Save to Logbook' }).click();
   await expect(summary(page, 'Trips')).toHaveText('2');
   await expect(summary(page, 'Total Km')).toHaveText('22.3');
+  await expect(summary(page, 'Work Km')).toHaveText('10');
 });

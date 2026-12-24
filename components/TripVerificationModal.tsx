@@ -28,7 +28,7 @@ import { isPlaceholderAddress } from '../services/gpsService';
 import { findAddresses, withAddress } from '../services/tripLocations';
 import { formatDistance, totalDistance } from '../services/units';
 import { AddressChooserModal } from './AddressChooserModal';
-import { getStoredHomeWorkConfig, evaluateTripPurpose } from '../services/locationConfigService';
+import { evaluateTripPurpose } from '../services/locationConfigService';
 
 interface TripVerificationModalProps {
   isOpen: boolean;
@@ -45,6 +45,7 @@ interface TripVerificationModalProps {
 
 interface Draft {
   tripType: 'work' | 'personal';
+  isTypeChosen?: boolean;
   notes: string;
   clientName: string;
   registrationNumber: string;
@@ -53,6 +54,7 @@ interface Draft {
 const withDraft = (trip: Trip, draft: Draft): Trip => ({
   ...trip,
   tripType: draft.tripType,
+  isTypeChosen: draft.isTypeChosen,
   notes: draft.notes.trim() || undefined,
   clientName: draft.clientName.trim() || undefined,
   registrationNumber: draft.registrationNumber.trim() || trip.registrationNumber
@@ -91,17 +93,15 @@ export const TripVerificationModal: React.FC<TripVerificationModalProps> = ({
     targetType: 'start' | 'end';
   } | null>(null);
 
-  /** The queue's proposal for a trip: what is saved, or personal for a trip from or to home. */
+  /** The queue's proposal for a trip: what is saved, or personal for a trip from or to home whose type nobody has chosen. */
   const suggestDraft = (trip: Trip): Draft => {
-    const hwConfig = getStoredHomeWorkConfig();
     const hwEval = evaluateTripPurpose(
       trip.startLocation || trip.start?.location,
-      trip.endLocation || trip.end?.location,
-      hwConfig
+      trip.endLocation || trip.end?.location
     );
     let defaultType: 'work' | 'personal' = trip.tripType || 'work';
     let defaultNotes = trip.notes || '';
-    if (hwEval.isHomeTrip && hwConfig.autoDetectHomeAsPersonal && !hwConfig.itinerantWorkerMode) {
+    if (hwEval.recommendedType === 'personal' && !trip.isTypeChosen) {
       defaultType = 'personal';
       if (!defaultNotes || defaultNotes === 'General Business') {
         defaultNotes = hwEval.reason || 'Personal: Trip to/from Home';
@@ -115,6 +115,7 @@ export const TripVerificationModal: React.FC<TripVerificationModalProps> = ({
 
     return {
       tripType: defaultType,
+      isTypeChosen: trip.isTypeChosen,
       notes: defaultNotes,
       clientName: trip.clientName || '',
       registrationNumber: trip.registrationNumber || vehicles[0] || ''
@@ -146,7 +147,8 @@ export const TripVerificationModal: React.FC<TripVerificationModalProps> = ({
   if (!isOpen) return null;
 
   const updateDraft = (tripId: string, field: keyof Draft, value: string) => {
-    setEditedTrips(prev => ({ ...prev, [tripId]: { ...prev[tripId], [field]: value } }));
+    const change = field === 'tripType' ? { tripType: value as Draft['tripType'], isTypeChosen: true } : { [field]: value };
+    setEditedTrips(prev => ({ ...prev, [tripId]: { ...prev[tripId], ...change } }));
   };
 
   /** Saves the cards as they are shown. */

@@ -148,6 +148,8 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
       {
         startAddress: trip.startLocation?.address,
         endAddress: trip.endLocation?.address,
+        startLocation: trip.startLocation,
+        endLocation: trip.endLocation,
         distance: trip.distance || 0,
         startTime: trip.start.timestamp,
         vehicle: trip.registrationNumber,
@@ -421,6 +423,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
     const isSaved = onUpdateTrips([trip.id], newest => ({
       ...newest,
       tripType: prediction.predictedTripType,
+      isTypeChosen: true,
       ...fillEmptyFields(prediction, newest.clientName, newest.notes)
     }));
     if (!isSaved) return;
@@ -433,6 +436,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
     const isSaved = onUpdateTrips([trip.id], newest => ({
       ...newest,
       tripType: type,
+      isTypeChosen: true,
       notes: customTag ? (newest.notes ? `${newest.notes} • ${customTag}` : customTag) : newest.notes
     }));
     if (isSaved) showNotification?.(`Tagged trip as ${type.toUpperCase()}`, 'success');

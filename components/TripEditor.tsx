@@ -42,6 +42,7 @@ interface TripEditorProps {
   vehicles?: string[];
   distanceUnit?: 'km' | 'mi';
   allTrips?: Trip[];
+  showNotification?: (msg: string, type?: 'success' | 'error') => void;
 }
 
 // Simple image compression utility (duplicated from Scanner to avoid external dependency issues in this context)
@@ -115,7 +116,8 @@ export const TripEditor: React.FC<TripEditorProps> = ({
   initialTrip,
   vehicles = [],
   distanceUnit = 'km',
-  allTrips = []
+  allTrips = [],
+  showNotification
 }) => {
   const [clientName, setClientName] = useState('');
   const [startOdo, setStartOdo] = useState<string>('');
@@ -128,6 +130,7 @@ export const TripEditor: React.FC<TripEditorProps> = ({
 
   const [notes, setNotes] = useState('');
   const [tripType, setTripType] = useState<'work' | 'personal'>('work');
+  const [isTypeChosen, setIsTypeChosen] = useState(false);
   const [registrationNumber, setRegistrationNumber] = useState('');
   const [startAddress, setStartAddress] = useState('');
   const [endAddress, setEndAddress] = useState('');
@@ -162,6 +165,7 @@ export const TripEditor: React.FC<TripEditorProps> = ({
   useEffect(() => {
     if (isOpen) {
       setQuickReasons(getEnabledTripReasons());
+      setIsTypeChosen(!!initialTrip?.isTypeChosen);
       if (initialTrip) {
         setClientName(initialTrip.clientName || '');
         setStartOdo(showOdometer(initialTrip.start.value));
@@ -219,6 +223,11 @@ export const TripEditor: React.FC<TripEditorProps> = ({
     }
   }, [isOpen, initialTrip, vehicles]);
 
+  const chooseType = (type: 'work' | 'personal') => {
+    setTripType(type);
+    setIsTypeChosen(true);
+  };
+
   const handleReLookupStartCoords = async () => {
     if (!startCoords || (!startCoords.latitude && !startCoords.longitude)) return;
     setIsReLookingUpStart(true);
@@ -272,8 +281,10 @@ export const TripEditor: React.FC<TripEditorProps> = ({
 
       const pred = await predictTripTag(
         {
-          startAddress: initialTrip?.startLocation?.address,
-          endAddress: initialTrip?.endLocation?.address,
+          startAddress,
+          endAddress,
+          startLocation: { latitude: 0, longitude: 0, ...startCoords, address: startAddress },
+          endLocation: { latitude: 0, longitude: 0, ...endCoords, address: endAddress },
           distance: dist > 0 ? dist : (initialTrip?.distance || 0),
           startTime: startDate ? new Date(startDate).toISOString() : new Date().toISOString(),
           vehicle: registrationNumber,
@@ -291,7 +302,7 @@ export const TripEditor: React.FC<TripEditorProps> = ({
 
   const handleApplyPrediction = () => {
     if (!prediction) return;
-    if (prediction.predictedTripType) setTripType(prediction.predictedTripType);
+    if (prediction.predictedTripType) chooseType(prediction.predictedTripType);
     const filled = fillEmptyFields(prediction, clientName, notes);
     setClientName(filled.clientName);
     setNotes(filled.notes);
@@ -344,7 +355,17 @@ export const TripEditor: React.FC<TripEditorProps> = ({
       setError("End odometer cannot be less than start odometer.");
       return;
     }
-    
+
+    const startTime = timeFrom(startDate, initialTrip?.start.timestamp);
+    let endTime = timeFrom(endDate, initialTrip?.end?.timestamp);
+    if (endVal !== undefined && Date.parse(endTime) < Date.parse(startTime)) {
+      if (startDate !== endDate) {
+        setError("End time cannot be before start time.");
+        return;
+      }
+      endTime = startTime; // Both are in the same minute. The form has no seconds.
+    }
+
     // Everything that the form does not show stays as it is
     let trip: Trip = {
       ...initialTrip,
@@ -354,19 +375,20 @@ export const TripEditor: React.FC<TripEditorProps> = ({
       start: {
         ...initialTrip?.start,
         value: startVal,
-        timestamp: timeFrom(startDate, initialTrip?.start.timestamp),
+        timestamp: startTime,
         imageUrl: startImage
       },
       end: endVal !== undefined ? {
         ...initialTrip?.end,
         value: endVal,
-        timestamp: timeFrom(endDate, initialTrip?.end?.timestamp),
+        timestamp: endTime,
         imageUrl: endImage
       } : undefined,
       distance: initialTrip?.isCalibration ? 0 : (endVal !== undefined ? distanceFrom(startVal, endVal) : undefined),
       clientName: clientName,
       notes: notes,
       tripType: tripType,
+      isTypeChosen: isTypeChosen || undefined,
       registrationNumber: registrationNumber
     };
     trip = withEditedPlace(trip, 'start', startAddress, startCoords);
@@ -494,7 +516,7 @@ export const TripEditor: React.FC<TripEditorProps> = ({
              <label className="text-sm font-semibold text-gray-700">Trip Type</label>
              <div className="grid grid-cols-2 gap-3 p-1 bg-gray-100 rounded-lg">
                 <button
-                  onClick={() => setTripType('work')}
+                  onClick={() => chooseType('work')}
                   disabled={isDeleteMode}
                   className={`flex items-center justify-center py-2 text-sm font-medium rounded-md transition ${
                     tripType === 'work' 
@@ -506,7 +528,7 @@ export const TripEditor: React.FC<TripEditorProps> = ({
                   Work
                 </button>
                 <button
-                  onClick={() => setTripType('personal')}
+                  onClick={() => chooseType('personal')}
                   disabled={isDeleteMode}
                   className={`flex items-center justify-center py-2 text-sm font-medium rounded-md transition ${
                     tripType === 'personal' 
@@ -996,6 +1018,7 @@ export const TripEditor: React.FC<TripEditorProps> = ({
               if (newCoords) setEndCoords(newCoords);
             }
           }}
+          showNotification={showNotification}
         />
       )}
     </div>

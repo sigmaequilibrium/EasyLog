@@ -25,7 +25,7 @@ import {
   GeocodeSearchResult,
   DEFAULT_HOME_WORK_CONFIG
 } from '../services/locationConfigService';
-import { getCurrentPosition, reverseGeocode } from '../services/gpsService';
+import { getExactPosition, reverseGeocode } from '../services/gpsService';
 
 interface HomeWorkLocationSettingsProps {
   onSaved?: (config: HomeWorkConfig) => void;
@@ -122,7 +122,7 @@ export const HomeWorkLocationSettings: React.FC<HomeWorkLocationSettingsProps> =
   const handleUseCurrentLocationForHome = async () => {
     setIsLocatingHome(true);
     try {
-      const pos = await getCurrentPosition(true);
+      const pos = await getExactPosition();
       const lat = pos.coords.latitude;
       const lon = pos.coords.longitude;
       const addr = await reverseGeocode(lat, lon);
@@ -143,7 +143,7 @@ export const HomeWorkLocationSettings: React.FC<HomeWorkLocationSettingsProps> =
       showNotification?.('🏠 Home set to your current GPS position!', 'success');
       onSaved?.(newConfig);
     } catch (e: any) {
-      showNotification?.('Could not get current GPS coordinates. Please check location permissions.', 'error');
+      showNotification?.(e?.message || 'Could not get current GPS coordinates. Please check location permissions.', 'error');
     } finally {
       setIsLocatingHome(false);
     }
@@ -152,7 +152,7 @@ export const HomeWorkLocationSettings: React.FC<HomeWorkLocationSettingsProps> =
   const handleUseCurrentLocationForWork = async () => {
     setIsLocatingWork(true);
     try {
-      const pos = await getCurrentPosition(true);
+      const pos = await getExactPosition();
       const lat = pos.coords.latitude;
       const lon = pos.coords.longitude;
       const addr = await reverseGeocode(lat, lon);
@@ -173,7 +173,7 @@ export const HomeWorkLocationSettings: React.FC<HomeWorkLocationSettingsProps> =
       showNotification?.('🏢 Work set to your current GPS position!', 'success');
       onSaved?.(newConfig);
     } catch (e: any) {
-      showNotification?.('Could not get current GPS coordinates. Please check location permissions.', 'error');
+      showNotification?.(e?.message || 'Could not get current GPS coordinates. Please check location permissions.', 'error');
     } finally {
       setIsLocatingWork(false);
     }

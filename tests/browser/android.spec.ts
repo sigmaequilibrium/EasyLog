@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { positionsOf, straight } from '../support/drive';
 import { expect, runningTrip, summary, test, trip } from './app';
 
 const car = { vehicleReg: 'ABC123', deviceName: 'Toyota Touch 2', deviceMacAddress: '00:1A:7D:55:22:99', defaultTripType: 'work' };
@@ -9,11 +10,13 @@ const config = (changes: { autoEndTrip: boolean; disconnectGracePeriodSeconds: n
 /** Stands in for the Android app around the page. Its service counts the kilometres and lists every finished drive. */
 const inAndroidApp = (page: Page) =>
   page.addInitScript(() => {
-    const read = () => JSON.parse(localStorage.getItem('test_service') ?? '{"km":0,"drives":[]}');
+    // Before its first drive of the day, the service still has the kilometres of the last one
+    const read = () => JSON.parse(localStorage.getItem('test_service') ?? '{"isActive":false,"km":31.5,"drives":[]}');
     const write = (changes: object) => localStorage.setItem('test_service', JSON.stringify({ ...read(), ...changes }));
     Object.assign(window, {
       testService: write,
       AndroidBridge: {
+        isTripActive: () => read().isActive,
         getTrackedDistanceKm: () => read().km,
         getCompletedNativeTrips: () => JSON.stringify(read().drives),
         clearCompletedNativeTrips: () => write({ drives: [] }),
@@ -26,6 +29,7 @@ const service = (page: Page, changes: object) => page.evaluate((values) => (wind
 
 /** A drive of 24 km from 10:00 to 10:30, until the car switches its Bluetooth off. */
 async function drive(page: Page) {
+  await service(page, { isActive: true, km: 0 });
   await page.evaluate(({ deviceName, deviceMacAddress }) => (window as any).EasyLogNative.onBluetoothConnected(deviceName, null, deviceMacAddress), car);
   await expect(page.getByRole('button', { name: /End Trip & Save/ })).toBeVisible();
   await page.clock.setFixedTime('2026-12-24T10:30:00+11:00');
@@ -34,8 +38,9 @@ async function drive(page: Page) {
   await expect(page.getByText('24.0', { exact: true })).toBeVisible();
 }
 
-/** The service tells the app first, and lists the drive a moment later. */
+/** The service stops and tells the app first, and lists the drive a moment later. */
 async function park(page: Page) {
+  await service(page, { isActive: false });
   await page.evaluate(() => (window as any).EasyLogNative.onBluetoothDisconnected());
   await service(page, {
     drives: [{
@@ -110,4 +115,34 @@ test('a drive in the Android app is logged once when Android closes the page aft
   await page.clock.setFixedTime('2026-12-24T11:30:00+11:00');
   await page.reload();
   await expectOneDrive(page, app);
+});
+
+test('a trip without the car counts the positions of the phone, and not the last drive of the service', async ({ page, open }) => {
+  await inAndroidApp(page);
+  const [start, ...positions] = positionsOf(straight(60));
+  const app = await open({ position: start });
+  await page.getByRole('button', { name: /Start GPS Trip/ }).click();
+  await page.getByRole('button', { name: 'Start Live GPS Tracking' }).click();
+  await app.moveTo(...positions);
+  await page.clock.fastForward(2000);
+  await expect(page.getByText('3.0', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /End Trip & Save/ }).click();
+  await page.getByRole('button', { name: 'Save to Logbook' }).click();
+  await expect.poll(async () => (await app.stored('easylog_trips'))[0]).toMatchObject({ distance: 3, end: { value: 45213 } });
+});
+
+test('drives while the app was closed get the type of their car', async ({ page, open }) => {
+  const native = (id: string, vehicleReg: string, hour: string) => ({
+    id, vehicleReg, deviceName: car.deviceName, distanceKm: 8, tripType: 'work', startTime: `2026-12-23T${hour}:00:00+11:00`, endTime: `2026-12-23T${hour}:15:00+11:00`,
+    startLat: -33.8688, startLon: 151.2093, startAddress: '1 Start St, Sydney New South Wales', endLat: -33.8, endLon: 151.1, endAddress: '2 End St, Ryde New South Wales'
+  });
+  const [work, personal] = [{ ...car, autoEndTrip: true }, { ...car, vehicleReg: 'FAM555', deviceName: 'Mazda Connect', defaultTripType: 'personal', autoEndTrip: true }];
+  await inAndroidApp(page);
+  await page.addInitScript((drives) => {
+    if (!localStorage.getItem('test_service')) (window as any).testService({ drives });
+  }, [native('n2', 'ABC123', '17'), native('n3', 'FAM555', '19'), native('n1', 'ABC123', '08')]);
+  const app = await open({ storage: { easylog_bt_config: { enabled: true, ...work, vehicleMappings: [work, personal] } } });
+  await expect.poll(async () => (await app.stored('easylog_trips')).length).toBe(4);
+  const trips = await app.stored('easylog_trips');
+  expect(trips.map((t: any) => [t.registrationNumber, t.tripType, t.start.value])).toEqual([['FAM555', 'personal', 0], ['ABC123', 'work', 45218], ['ABC123', 'work', 45210], ['ABC123', 'work', 45200]]);
 });

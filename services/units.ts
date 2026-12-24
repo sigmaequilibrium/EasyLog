@@ -11,6 +11,11 @@ export function convertDistance(value: number, from: DistanceUnit, to: DistanceU
   return Math.round(converted * 1000) / 1000;
 }
 
+/** Kilometres in the unit of the logbook. Not rounded, because the steps of a drive are added up. */
+export const fromKm = (km: number, unit: DistanceUnit): number => (unit === 'mi' ? km / KM_PER_MILE : km);
+
+export const toKm = (value: number, unit: DistanceUnit): number => (unit === 'mi' ? value * KM_PER_MILE : value);
+
 /** Converts every distance and odometer reading of a trip. */
 export function convertTrip(trip: Trip, from: DistanceUnit, to: DistanceUnit): Trip {
   if (from === to) return trip;

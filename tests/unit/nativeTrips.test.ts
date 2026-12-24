@@ -1,11 +1,12 @@
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { DEFAULT_HOME_WORK_CONFIG } from '../../services/locationConfigService';
 import { addNativeDrives, type NativeDrive } from '../../services/nativeTrips';
 import type { Trip } from '../../types';
 import { runningTrip, trip } from '../support/trip';
 
 const at = (time: string) => `2026-12-24T${time}+11:00`;
-const fallback = { vehicle: 'ABC123', tripType: 'work' as const };
+const fallback = { vehicle: 'ABC123', tripTypeOf: () => 'work' as const, homeWork: DEFAULT_HOME_WORK_CONFIG };
 
 /** What Android reports after an 18.4 km drive from 9:30 to 10:00. */
 const drive = (changes: Partial<NativeDrive> = {}): NativeDrive => ({
@@ -113,4 +114,49 @@ test('a logbook in miles gets miles', () => {
 
 test('an engine start without a drive is left out', () => {
   assert.equal(addNativeDrives({ trips: [], activeTrip: null, unit: 'km' }, [drive({ distanceKm: 0.04 })], fallback).added.length, 0);
+});
+
+test('drives are logged in the order in which they were driven', () => {
+  const [morning, noon, evening] = ['07:00', '12:00', '17:00'].map((time, i) =>
+    drive({ distanceKm: 10 + i, startTime: at(`${time}:00`), endTime: at(`${time.replace(':00', ':30')}:00`) })
+  );
+  const { trips } = addNativeDrives({ trips: [logged], activeTrip: null, unit: 'km' }, [evening, morning, noon], fallback);
+  assert.deepEqual(trips.map(({ start, end }) => [start.value, end!.value]), [[45231, 45243], [45220, 45231], [45210, 45220], [45200, 45210]]);
+});
+
+describe('the type of a drive', () => {
+  const home = { ...DEFAULT_HOME_WORK_CONFIG.home, latitude: -33.8, longitude: 151.1, address: '2 End St, Ryde NSW' };
+  const personalCar = { ...fallback, tripTypeOf: (vehicle: string) => (vehicle === 'XYZ789' ? 'personal' as const : 'work' as const) };
+  const atHome = { ...fallback, homeWork: { ...DEFAULT_HOME_WORK_CONFIG, home } };
+  const typeOf = (settings: Parameters<typeof addNativeDrives>[2], changes: Partial<NativeDrive> = {}, activeTrip: Trip | null = null) => {
+    const { added: [{ tripType, notes }] } = addNativeDrives({ trips: [logged], activeTrip, unit: 'km' }, [drive(changes)], settings);
+    return [tripType, notes];
+  };
+
+  // Android always says work
+  test('comes from the settings of the car', () => {
+    assert.equal(typeOf(personalCar, { vehicleReg: 'XYZ789' })[0], 'personal');
+    assert.equal(typeOf(personalCar)[0], 'work');
+  });
+
+  test('is personal for a drive home', () => assert.equal(typeOf(atHome)[0], 'personal'));
+
+  test('stays as the driver has picked it', () => {
+    const running = runningTrip('own', { start: { value: 45210, timestamp: at('09:30:05') }, isTypeChosen: true, notes: 'Site visit' });
+    assert.deepEqual(typeOf(atHome, {}, running), ['work', 'Site visit']);
+    assert.deepEqual(typeOf(atHome, {}, { ...running, isTypeChosen: undefined }), ['personal', 'Site visit']);
+  });
+});
+
+test('the kilometres before the car connected are part of the trip that was started by hand', () => {
+  const running = runningTrip('own', {
+    start: { value: 45210, timestamp: at('09:21:00') },
+    carConnectedAt: at('09:30:04'),
+    distance: 9,
+    // Android has begun its count twice: at the first connection, and again after 8.4 km
+    recording: { kmBeforeCar: 2.4, android: { km: 0.6, kmBefore: 8.4 } }
+  });
+  const { trips, activeTrip } = addNativeDrives({ trips: [logged], activeTrip: running, unit: 'km' }, [drive()], fallback);
+  assert.equal(activeTrip, null);
+  assert.deepEqual([trips[0].distance, trips[0].start.value, trips[0].end!.value, trips[0].recording], [20.8, 45210, 45231, undefined]);
 });

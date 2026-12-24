@@ -29,12 +29,12 @@ export type FoundAddresses = Partial<Record<TripEnd, string>>;
 /** Looks up addresses from the coordinates of a trip. Returns only what was found, or null when nothing was. */
 export const findAddresses = async (trip: Trip, ends: TripEnd[], forceFresh = false): Promise<FoundAddresses | null> => {
   const found: FoundAddresses = {};
-  for (const end of ends) {
+  await Promise.all(ends.map(async end => {
     const location = locationOf(trip, end);
-    if (!location?.latitude || !location.longitude) continue;
+    if (!location?.latitude || !location.longitude) return;
     const address = await reverseGeocode(location.latitude, location.longitude, forceFresh);
     if (address && !isPlaceholderAddress(address)) found[end] = address;
-  }
+  }));
   return found.start || found.end ? found : null;
 };
 

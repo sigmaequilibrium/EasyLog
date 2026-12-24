@@ -16,7 +16,7 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { LocationPoint, Trip } from '../types';
-import { reverseGeocode, isPlaceholderAddress, getCurrentPosition } from '../services/gpsService';
+import { reverseGeocode, isPlaceholderAddress, getExactPosition } from '../services/gpsService';
 import { searchAddressGeocode, GeocodeSearchResult, getStoredHomeWorkConfig } from '../services/locationConfigService';
 
 export interface AddressChooserModalProps {
@@ -64,7 +64,7 @@ export const AddressChooserModal: React.FC<AddressChooserModalProps> = ({
   const [isReLookingUp, setIsReLookingUp] = useState(false);
   const [isGettingCurrentLoc, setIsGettingCurrentLoc] = useState(false);
   const [resolvedAddress, setResolvedAddress] = useState<string | null>(null);
-  const [manualInput, setManualInput] = useState('');
+  const [manualInput, setManualInput] = useState<string | null>(null); // null until the driver types
 
   // Manual coordinate input lookup
   const [showCoordInput, setShowCoordInput] = useState(false);
@@ -139,10 +139,10 @@ export const AddressChooserModal: React.FC<AddressChooserModalProps> = ({
       setShowCoordInput(false);
       setCoordLatInput(activeCoordinates?.latitude ? activeCoordinates.latitude.toString() : '');
       setCoordLonInput(activeCoordinates?.longitude ? activeCoordinates.longitude.toString() : '');
-      setManualInput(activeInitialAddress && !isPlaceholderAddress(activeInitialAddress) ? activeInitialAddress : '');
+      setManualInput(null);
       setTimeout(() => inputRef.current?.focus(), 150);
     }
-  }, [isOpen, activeTarget, activeCoordinates, activeInitialAddress]);
+  }, [isOpen, activeTarget]);
 
   // Debounced search
   useEffect(() => {
@@ -231,7 +231,7 @@ export const AddressChooserModal: React.FC<AddressChooserModalProps> = ({
   const handleUseCurrentLocation = async () => {
     setIsGettingCurrentLoc(true);
     try {
-      const pos = await getCurrentPosition();
+      const pos = await getExactPosition();
       const lat = pos.coords.latitude;
       const lon = pos.coords.longitude;
       const addr = await reverseGeocode(lat, lon, true);
@@ -263,6 +263,8 @@ export const AddressChooserModal: React.FC<AddressChooserModalProps> = ({
   );
 
   const isAddressMissingOrPlaceholder = !activeInitialAddress || isPlaceholderAddress(activeInitialAddress);
+  // The address can still arrive while this is open. It never replaces what the driver typed.
+  const manualAddress = manualInput ?? (isAddressMissingOrPlaceholder ? '' : activeInitialAddress);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-fade-in">
@@ -589,15 +591,15 @@ export const AddressChooserModal: React.FC<AddressChooserModalProps> = ({
             <div className="flex gap-2">
               <input
                 type="text"
-                value={manualInput}
+                value={manualAddress}
                 onChange={(e) => setManualInput(e.target.value)}
                 placeholder="Custom street address or landmark..."
                 className="flex-1 px-3 py-2 border border-gray-300 rounded-xl bg-white text-gray-900 focus:ring-2 focus:ring-indigo-500 outline-none text-xs"
               />
               <button
                 type="button"
-                onClick={() => handleSelect(manualInput, activeCoordinates || undefined)}
-                disabled={!manualInput.trim()}
+                onClick={() => handleSelect(manualAddress, activeCoordinates || undefined)}
+                disabled={!manualAddress.trim()}
                 className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-bold rounded-xl text-xs transition shrink-0"
               >
                 Set Address

@@ -179,6 +179,12 @@ export function saveBluetoothConfig(config: BluetoothConfig): void {
   }
 }
 
+/** The type that the driver has set for the trips of a car. */
+export function getTripTypeForVehicle(vehicle: string, config: BluetoothConfig): 'work' | 'personal' {
+  const mapping = config.vehicleMappings?.find(({ vehicleReg }) => vehicleReg?.toUpperCase() === vehicle.toUpperCase());
+  return mapping?.defaultTripType || config.defaultTripType || 'work';
+}
+
 /**
  * Finds which vehicle is allocated to a specific connected Bluetooth device.
  * Matches on MAC Address (unchanging unique hardware identifier) FIRST, then falls back to friendly name.

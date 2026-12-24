@@ -110,6 +110,19 @@ export async function getCurrentPosition(highAccuracy = true): Promise<Geolocati
   throw new Error('GPS coordinates unavailable. Check browser site permissions or enable phone location.');
 }
 
+/** A position rougher than this, in metres, does not tell the street. One found through the internet address is good to 2500 m. */
+export const MAX_PLACE_ACCURACY = 100;
+
+/** The current position, to be saved as an address. Throws when the phone only knows the area. */
+export async function getExactPosition(): Promise<GeolocationPosition> {
+  const position = await getCurrentPosition();
+  const { accuracy } = position.coords;
+  if (accuracy > MAX_PLACE_ACCURACY) {
+    throw new Error(`Your position is only known to within ${Math.round(accuracy)} m. Try again outside, or search for the address.`);
+  }
+  return position;
+}
+
 /**
  * Cached reverse geocoding to prevent excessive network requests.
  */
@@ -429,34 +442,46 @@ export function stopBackgroundGpsKeepAlive(): void {
 
 /**
  * Screen Wake Lock Manager
+ * Keeps the screen on until the returned function is called. The browser gives the lock back whenever the app is
+ * hidden, so it is asked for again each time the app returns. `onChange` tells whether the screen stays on now.
  */
-let wakeLockSentinel: any = null;
+export function keepScreenOn(onChange: (isOn: boolean) => void): () => void {
+  if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) return () => {};
+  let lock: WakeLockSentinel | null = null;
+  let isAsking = false;
+  let isStopped = false;
 
-export async function requestScreenWakeLock(): Promise<boolean> {
-  if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
+  const request = async () => {
+    if (lock || isAsking || isStopped || document.visibilityState !== 'visible') return;
+    isAsking = true;
     try {
-      wakeLockSentinel = await (navigator as any).wakeLock.request('screen');
-      wakeLockSentinel.addEventListener('release', () => {
-        wakeLockSentinel = null;
+      const granted = await navigator.wakeLock.request('screen');
+      if (isStopped) {
+        await granted.release();
+        return;
+      }
+      lock = granted;
+      granted.addEventListener('release', () => {
+        lock = null;
+        if (!isStopped) onChange(false);
       });
-      return true;
+      onChange(true);
     } catch (err) {
       console.warn('Wake Lock request failed:', err);
-      return false;
+    } finally {
+      isAsking = false;
     }
-  }
-  return false;
-}
+  };
 
-export async function releaseScreenWakeLock(): Promise<void> {
-  if (wakeLockSentinel) {
-    try {
-      await wakeLockSentinel.release();
-      wakeLockSentinel = null;
-    } catch (err) {
-      console.warn('Wake Lock release error:', err);
-    }
-  }
+  document.addEventListener('visibilitychange', request);
+  void request();
+
+  return () => {
+    isStopped = true;
+    document.removeEventListener('visibilitychange', request);
+    lock?.release().catch(err => console.warn('Wake Lock release error:', err));
+    onChange(false);
+  };
 }
 
 /**

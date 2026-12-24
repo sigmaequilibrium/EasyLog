@@ -34,6 +34,27 @@ export interface Trip {
   isCalibration?: boolean;
   calibrationDrift?: number; // Physical reading - app estimated reading
   calibrationReason?: string;
+  recording?: TripRecording;
+}
+
+/** The moment at which a trip ends: the driver tapped End Trip, or the car's Bluetooth dropped. */
+export interface TripStop {
+  time: string; // ISO string
+  km: number;
+  routePoints: number; // How many places the route had up to there
+  location?: LocationPoint; // Missing when the phone did not know exactly where it was
+}
+
+/** What the recording of a running trip goes on from after a reload. A finished trip does not have it. */
+export interface TripRecording {
+  /** The place up to which the distance is counted, and the kilometres up to there */
+  countedTo?: { latitude: number; longitude: number; time: number; km: number };
+  /** What the Android app's own recording has counted, and the kilometres of the trip before it. It begins at 0 whenever the car connects. */
+  android?: { km: number; kmBefore: number };
+  /** The kilometres before the car connected for the first time. The Android app's list of drives does not have them. */
+  kmBeforeCar?: number;
+  /** Set while the car's Bluetooth is gone. The trip ends there, unless the car comes back during the grace period. */
+  carGone?: TripStop;
 }
 
 export interface VehicleCalibrationStatus {
@@ -61,7 +82,7 @@ export interface BluetoothConfig {
   vehicleReg: string;
   defaultTripType: 'work' | 'personal';
   autoEndTrip: boolean;
-  disconnectGracePeriodSeconds?: number; // Grace period (default 25s) to ignore brief disconnects during engine crank
+  disconnectGracePeriodSeconds?: number; // Grace period (default 35s) to ignore brief disconnects during engine crank
   vehicleMappings?: VehicleBluetoothMapping[];
 }
 

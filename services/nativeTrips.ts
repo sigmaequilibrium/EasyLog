@@ -1,7 +1,9 @@
-import { Trip } from '../types';
+import { HomeWorkConfig, Trip } from '../types';
 import { lastOdometer, LogbookData } from './logbook';
 import { isPlaceholderAddress } from './gpsService';
-import { convertDistance, roundDistance } from './units';
+import { withoutRecording } from './liveTrip';
+import { classifyTrip } from './locationConfigService';
+import { convertDistance, fromKm, roundDistance } from './units';
 
 /** A drive that the Android service recorded by itself. EasyLogTrackingService.kt writes these fields. */
 export interface NativeDrive {
@@ -15,11 +17,13 @@ export interface NativeDrive {
   endLat?: number;
   endLon?: number;
   endAddress?: string;
-  tripType?: 'work' | 'personal';
+  tripType?: 'work' | 'personal'; // Always 'work'. Android does not know what a drive was for.
   notes?: string;
 }
 
 const MINUTE = 60_000;
+
+const startOf = (drive: NativeDrive): number => Date.parse(drive.startTime ?? '') || Date.now();
 
 // The phone can only be on one drive at a time. So a GPS trip whose car connected during a drive is a record of that
 // drive. The app and Android notice the car at slightly different moments.
@@ -38,17 +42,19 @@ const isLogged = (running: Trip, trips: Trip[]): boolean =>
 /**
  * Adds the drives that Android recorded while the app was closed or in the background. The app may have recorded the
  * same drive while it was open: every kilometre has to end up in the logbook exactly once.
+ * The type comes from the home and work rules, and without a rule from the settings of the car.
  */
 export function addNativeDrives(
   now: Pick<LogbookData, 'trips' | 'activeTrip' | 'unit'>,
   drives: NativeDrive[],
-  fallback: { vehicle: string; tripType: 'work' | 'personal' }
+  settings: { vehicle: string; tripTypeOf: (vehicle: string) => 'work' | 'personal'; homeWork: HomeWorkConfig }
 ): { trips: Trip[]; activeTrip: Trip | null; added: Trip[] } {
   let { trips, activeTrip } = now;
   const added: Trip[] = [];
   if (activeTrip && isLogged(activeTrip, trips)) activeTrip = null;
 
-  for (const drive of drives) {
+  // One after another, because each one starts at the odometer reading of the one before
+  for (const drive of [...drives].sort((a, b) => startOf(a) - startOf(b))) {
     const distance = roundDistance(convertDistance(drive.distanceKm || 0, 'km', now.unit));
     if (distance < 0.1) continue; // false start or ignition test
 
@@ -66,7 +72,7 @@ export function addNativeDrives(
     if (running) activeTrip = null;
     if (isComplete) continue;
 
-    const vehicle = running?.registrationNumber || drive.vehicleReg || fallback.vehicle;
+    const vehicle = running?.registrationNumber || drive.vehicleReg || settings.vehicle;
     const startLocation = { latitude: drive.startLat || 0, longitude: drive.startLon || 0, address: drive.startAddress || 'Start location' };
     const endLocation = { latitude: drive.endLat || 0, longitude: drive.endLon || 0, address: drive.endAddress || 'End location' };
     const startOdometer = lastOdometer(trips, vehicle) || 0;
@@ -79,7 +85,7 @@ export function addNativeDrives(
       status: 'completed',
       verificationStatus: 'pending',
       distance: missing,
-      tripType: drive.tripType || fallback.tripType,
+      tripType: settings.tripTypeOf(vehicle),
       registrationNumber: vehicle,
       trackingMode: 'gps',
       triggerSource: 'bluetooth',
@@ -93,18 +99,21 @@ export function addNativeDrives(
       // What the app knows about its own trip stays: the driver may have set the type, client or notes
       const ownStart = running.startLocation || running.start.location;
       const place = ownStart?.latitude && !isPlaceholderAddress(ownStart.address) ? ownStart : trip.startLocation;
+      // Android records from the moment the car connected. The driver may have started the trip before that.
+      const total = roundDistance(missing + fromKm(Math.max(0, running.recording?.kmBeforeCar ?? 0), now.unit));
       trip = {
         ...trip,
-        ...running,
+        ...withoutRecording(running),
         status: 'completed',
         verificationStatus: 'pending',
-        distance: missing,
+        distance: total,
         notes: running.notes || trip.notes,
         start: { ...running.start, location: place },
-        end: { ...trip.end!, value: running.start.value + Math.round(missing) },
+        end: { ...trip.end!, value: running.start.value + Math.round(total) },
         startLocation: place
       };
     }
+    trip = classifyTrip(trip, settings.homeWork);
     trips = [trip, ...trips];
     added.push(trip);
   }

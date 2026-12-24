@@ -66,3 +66,12 @@ test('the places chosen in the editor are saved with their coordinates', async (
     endLocation: { address: work.address, latitude: work.latitude, longitude: work.longitude }
   });
 });
+
+test('a trip cannot end before it starts', async ({ page, open }) => {
+  const app = await open();
+  await page.getByTitle('Edit Trip').click();
+  await dialog(page).locator('input[type="datetime-local"]').nth(1).fill('2026-12-19T09:20');
+  await page.getByRole('button', { name: 'Save Trip' }).click();
+  await expect(page.getByText('End time cannot be before start time.')).toBeVisible();
+  expect(await app.stored('easylog_trips')).toEqual([trip('t1')]);
+});

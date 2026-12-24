@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { test as base, expect, type Locator, type Page, type Route } from '@playwright/test';
+import type { Fix } from '../../services/driveDistance';
 import type { Trip } from '../../types';
 import { trip } from '../support/trip';
 
@@ -9,18 +10,54 @@ export { runningTrip, trip } from '../support/trip';
 /** The time in every test: Thursday 24 December 2026, 10:00 in Sydney. */
 const NOW = '2026-12-24T10:00:00+11:00';
 
+/** Where the phone is. Everything that is left out is as on a good day: exact to 5 m, no speed, and right now. */
+type Position = Pick<Fix, 'latitude' | 'longitude'> & Partial<Fix>;
+
 interface OpenOptions {
   trips?: Trip[];
   /** More localStorage values. Strings are stored as they are, undefined not at all, everything else as JSON. */
   storage?: Record<string, unknown>;
   /** What comes after the address, such as "?action=start_trip". */
   search?: string;
+  /** Where the phone is when the app opens. Without it, the phone finds no position. */
+  position?: Position;
   /** The JSON answer to a request to /api or to an outside service. Undefined lets the request fail. */
   answer?: (url: URL) => unknown;
 }
 
+/** Stands in for the GPS of the phone, in the page. It stays where it is until testMoveTo reports the next positions. */
+function fakeGps(first?: Position) {
+  const newest = (): Position | undefined => JSON.parse(sessionStorage.getItem('test_position') ?? 'null') ?? first;
+  const report = ({ latitude, longitude, accuracy = 5, speed = null, time = Date.now() }: Position) =>
+    ({ coords: { latitude, longitude, accuracy, speed }, timestamp: time }) as GeolocationPosition;
+  const unavailable: GeolocationPositionError = { code: 2, message: 'Position unavailable', PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 };
+
+  const watchers = new Map<number, PositionCallback>();
+  let lastId = 0;
+  const geolocation = {
+    getCurrentPosition(onSuccess: PositionCallback, onError?: PositionErrorCallback) {
+      const position = newest();
+      queueMicrotask(() => (position ? onSuccess(report(position)) : onError?.(unavailable)));
+    },
+    watchPosition(onSuccess: PositionCallback) {
+      const [id, position] = [++lastId, newest()];
+      watchers.set(id, onSuccess);
+      if (position) queueMicrotask(() => watchers.get(id)?.(report(position)));
+      return id;
+    },
+    clearWatch: (id: number) => watchers.delete(id)
+  };
+  Object.defineProperty(navigator, 'geolocation', { value: geolocation });
+  Object.assign(window, {
+    testMoveTo(positions: Position[]) {
+      sessionStorage.setItem('test_position', JSON.stringify(positions.at(-1)));
+      for (const position of positions) watchers.forEach((onSuccess) => onSuccess(report(position)));
+    }
+  });
+}
+
 /** Opens the app on a phone that already has a car and the given trips. Nothing leaves this computer. */
-async function openApp(page: Page, baseURL: string, { trips = [trip('t1')], storage = {}, search = '', answer }: OpenOptions) {
+async function openApp(page: Page, baseURL: string, { trips = [trip('t1')], storage = {}, search = '', position, answer }: OpenOptions) {
   const requests: { url: URL; body: any }[] = [];
   await page.context().route('**/*', async (route: Route) => {
     const url = new URL(route.request().url());
@@ -46,15 +83,25 @@ async function openApp(page: Page, baseURL: string, { trips = [trip('t1')], stor
     for (const [key, value] of entries) localStorage.setItem(key, value);
   }, Object.entries(values).filter(([, value]) => value !== undefined).map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)]));
 
+  await page.addInitScript(fakeGps, position);
   await page.clock.setFixedTime(NOW);
   await page.goto(`/${search}`);
   return {
     /** Every request to /api and to outside services so far. */
     requests,
     /** A value from localStorage, read as JSON. */
-    stored: (key: string) => page.evaluate((name) => JSON.parse(localStorage.getItem(name) ?? 'null'), key)
+    stored: (key: string) => page.evaluate((name) => JSON.parse(localStorage.getItem(name) ?? 'null'), key),
+    /** The phone reports these positions, one after another. */
+    moveTo: (...positions: Position[]) => page.evaluate((all) => (window as any).testMoveTo(all), positions)
   };
 }
+
+/** Answers as the first address service does: every place lies in Long St, and the house number tells how far south it is. */
+export const longStreet = (url: URL) => {
+  if (url.host !== 'geocode.arcgis.com') return undefined;
+  const latitude = Number(url.searchParams.get('location')!.split(',')[1]);
+  return { address: { Address: `${Math.round(latitude * -10_000)} Long St`, Neighborhood: 'Sydney', RegionAbbr: 'NSW' } };
+};
 
 /** How many pixels of an element are cut off on the left or right, by the screen or by a box around it. */
 export function cutOff(element: Locator): Promise<number> {
