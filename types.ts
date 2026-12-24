@@ -28,6 +28,7 @@ export interface Trip {
   startLocation?: LocationPoint;
   endLocation?: LocationPoint;
   routeCoordinates?: [number, number][];
+  carConnectedAt?: string; // When the car's Bluetooth connected during a trip that was started by hand
   triggerSource?: 'manual' | 'bluetooth' | 'shortcut';
   isCalibration?: boolean;
   calibrationDrift?: number; // Physical reading - app estimated reading
@@ -118,7 +119,8 @@ export interface GpsCalibrationConfig {
 export interface Backup {
   id: string;
   timestamp: string;
-  tripCount: number;
+  tripCount?: number; // Unknown for a file in the backup folder until it is read
   sizeBytes: number;
+  unit?: 'km' | 'mi'; // Older snapshots do not have it
   data: Trip[];
 }

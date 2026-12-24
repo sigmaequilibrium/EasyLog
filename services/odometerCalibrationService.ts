@@ -100,6 +100,16 @@ export function getVehicleCalibrationStatus(
 }
 
 /**
+ * Tells a calibration entry from a drive. The app has always marked its calibration entries.
+ * An entry without the mark only counts as one when nothing was driven, so a client called "A1 Calibration" is safe.
+ */
+export function isCalibrationRecord(trip: Trip): boolean {
+  if (trip.isCalibration) return true;
+  if (trip.distance || !trip.end || trip.end.timestamp !== trip.start.timestamp) return false;
+  return /calibration|odometer baseline|cluster alignment/i.test(`${trip.clientName ?? ''} ${trip.notes ?? ''}`);
+}
+
+/**
  * Checks all configured vehicles to see if any are overdue for monthly calibration
  */
 export function getOverdueVehicles(
