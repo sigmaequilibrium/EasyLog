@@ -18,7 +18,7 @@ import {
   Maximize2
 } from 'lucide-react';
 import { Trip, LocationPoint } from '../types';
-import { predictTripTag, TripPrediction } from '../services/predictiveTaggingService';
+import { predictTripTag, fillEmptyFields, TripPrediction } from '../services/predictiveTaggingService';
 import { formatDuration } from '../services/gpsService';
 
 // Monkeypatch Leaflet DomUtil.getPosition to prevent "Cannot read properties of undefined (reading '_leaflet_pos')"
@@ -62,6 +62,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const resizeTimerRef = useRef<any>(null);
+  const lastFitRef = useRef<{ bounds: L.LatLngBounds; options: L.FitBoundsOptions } | null>(null);
 
   const [mapLayer, setMapLayer] = useState<'streets' | 'satellite' | 'dark'>('streets');
   const [viewMode, setViewMode] = useState<'single' | 'all'>('single');
@@ -206,7 +207,8 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
       markersLayerRef.current = markersLayer;
     }
 
-    // Delayed size invalidation with safety checks
+    // Delayed size invalidation with safety checks. The route was fitted to the size the box had
+    // at first, so it is fitted again, or the pins could be far outside the map.
     if (resizeTimerRef.current) {
       clearTimeout(resizeTimerRef.current);
     }
@@ -214,6 +216,9 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
       if (mapInstanceRef.current && (mapInstanceRef.current as any)._container) {
         try {
           mapInstanceRef.current.invalidateSize({ animate: false });
+          if (lastFitRef.current) {
+            mapInstanceRef.current.fitBounds(lastFitRef.current.bounds, lastFitRef.current.options);
+          }
         } catch {
           // ignore
         }
@@ -235,6 +240,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
         mapInstanceRef.current = null;
         markersLayerRef.current = null;
         tileLayerRef.current = null;
+        lastFitRef.current = null;
       }
     };
   }, [isOpen]);
@@ -353,11 +359,11 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
 
       if (boundsCoords.length > 0) {
         try {
-          map.fitBounds(L.latLngBounds(boundsCoords), {
-            padding: [50, 50],
-            maxZoom: 15,
-            animate: false
-          });
+          lastFitRef.current = {
+            bounds: L.latLngBounds(boundsCoords),
+            options: { padding: [50, 50], maxZoom: 15, animate: false }
+          };
+          map.fitBounds(lastFitRef.current.bounds, lastFitRef.current.options);
         } catch {
           // ignore bounds errors
         }
@@ -394,7 +400,11 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
 
       if (allBounds.length > 0) {
         try {
-          map.fitBounds(L.latLngBounds(allBounds), { padding: [40, 40], animate: false });
+          lastFitRef.current = {
+            bounds: L.latLngBounds(allBounds),
+            options: { padding: [40, 40], animate: false }
+          };
+          map.fitBounds(lastFitRef.current.bounds, lastFitRef.current.options);
         } catch {
           // ignore
         }
@@ -410,8 +420,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
     const updated: Trip = {
       ...trip,
       tripType: prediction.predictedTripType,
-      clientName: prediction.predictedClient || trip.clientName,
-      notes: prediction.predictedReason || trip.notes
+      ...fillEmptyFields(prediction, trip.clientName, trip.notes)
     };
 
     onUpdateTrip(updated);
@@ -431,7 +440,8 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/70 backdrop-blur-md z-50 flex items-center justify-center p-2 sm:p-4 animate-fade-in">
+    // z-[55]: above the verification queue (z-50), which opens this map, and below the messages (z-[60])
+    <div className="fixed inset-0 bg-black/70 backdrop-blur-md z-[55] flex items-center justify-center p-2 sm:p-4 animate-fade-in">
       <div className="bg-white rounded-3xl shadow-2xl w-full max-w-2xl overflow-hidden max-h-[95vh] flex flex-col border border-gray-100">
         
         {/* Top Header Bar */}

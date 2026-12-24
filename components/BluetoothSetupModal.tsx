@@ -883,10 +883,10 @@ webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName'
                   return (
                     <div
                       key={alloc.vehicleReg}
-                      className={`p-3.5 bg-white rounded-xl border transition shadow-2xs ${
+                      className={`p-3.5 rounded-xl border transition shadow-2xs ${
                         isCurrentlySelected
                           ? 'border-indigo-400 ring-2 ring-indigo-500/15 bg-indigo-50/20'
-                          : 'border-gray-200 hover:border-gray-300'
+                          : 'bg-white border-gray-200 hover:border-gray-300'
                       }`}
                     >
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -1273,14 +1273,14 @@ webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName'
                   return (
                     <div
                       key={item.id || item.macAddress || item.name}
-                      className={`p-2.5 bg-white rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs transition ${
+                      className={`p-2.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs transition ${
                         isDeviceActive
                           ? 'border-emerald-500 bg-emerald-50/40 ring-1 ring-emerald-400'
                           : isAllocatedToCurrent
                           ? 'border-indigo-400 bg-indigo-50/40'
                           : allocatedToOtherVehicle
                           ? 'border-amber-200 bg-amber-50/30'
-                          : 'border-gray-200 hover:border-indigo-200'
+                          : 'bg-white border-gray-200 hover:border-indigo-200'
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -1295,9 +1295,9 @@ webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName'
                         >
                           {isDeviceActive ? <Radio size={14} /> : <Bluetooth size={14} />}
                         </div>
-                        <div className="truncate flex-1">
-                          <div className="text-xs font-bold text-gray-900 truncate flex items-center gap-1.5">
-                            <span>{item.name}</span>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-gray-900 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            <span className="min-w-0 break-words">{item.name}</span>
                             {isDeviceActive && (
                               <span className="text-[9.5px] bg-emerald-600 text-white font-black px-1.5 py-0.2 rounded animate-pulse">
                                 ● Connected Now
@@ -1314,7 +1314,7 @@ webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName'
                               </span>
                             )}
                           </div>
-                          <div className="text-[10px] text-gray-500 truncate flex items-center gap-1.5 mt-0.5">
+                          <div className="text-[10px] text-gray-500 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5">
                             <span className="font-mono font-bold text-gray-700 bg-gray-100 px-1 py-0.2 rounded border border-gray-200 text-[9.5px]">
                               MAC: {item.macAddress}
                             </span>
@@ -1386,7 +1386,7 @@ webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName'
                     placeholder="Hardware MAC (e.g. 00:1A:7D:55:22:99)"
                     value={customDeviceMac}
                     onChange={(e) => setCustomDeviceMac(formatMacAddressInput(e.target.value))}
-                    className="flex-1 px-3 py-2 bg-white border border-gray-300 rounded-xl text-xs font-mono font-bold uppercase focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                    className="flex-1 min-w-0 px-3 py-2 bg-white border border-gray-300 rounded-xl text-xs font-mono font-bold uppercase focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                   />
                   <button
                     type="button"
@@ -1517,7 +1517,7 @@ webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName'
                 </div>
 
                 <div className="bg-white rounded-xl p-3 border border-emerald-200 shadow-xs space-y-2">
-                  <div className="font-semibold text-gray-900 text-[11px] flex items-center text-emerald-900">
+                  <div className="font-semibold text-[11px] flex items-center text-emerald-900">
                     <CheckCircle2 size={13} className="mr-1.5 text-emerald-600 shrink-0" />
                     <span>Multi-Vehicle Android Bluetooth Detection Built-In</span>
                   </div>
@@ -1612,11 +1612,11 @@ webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName'
                     <span className="text-[10px] text-gray-400">Play Store Production Architecture</span>
                   </div>
 
-                  <div className="flex rounded-lg bg-gray-100 p-0.5 text-[10.5px]">
+                  <div className="flex flex-wrap gap-0.5 rounded-lg bg-gray-100 p-0.5 text-[10.5px]">
                     <button
                       type="button"
                       onClick={() => setSelectedCodeSnippet('receiver')}
-                      className={`flex-1 py-1 rounded-md font-semibold transition ${
+                      className={`flex-1 px-2 py-1 rounded-md font-semibold transition ${
                         selectedCodeSnippet === 'receiver' ? 'bg-white text-emerald-800 shadow-2xs font-bold' : 'text-gray-500'
                       }`}
                     >
@@ -1625,7 +1625,7 @@ webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName'
                     <button
                       type="button"
                       onClick={() => setSelectedCodeSnippet('manifest')}
-                      className={`flex-1 py-1 rounded-md font-semibold transition ${
+                      className={`flex-1 px-2 py-1 rounded-md font-semibold transition ${
                         selectedCodeSnippet === 'manifest' ? 'bg-white text-emerald-800 shadow-2xs font-bold' : 'text-gray-500'
                       }`}
                     >
@@ -1634,7 +1634,7 @@ webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName'
                     <button
                       type="button"
                       onClick={() => setSelectedCodeSnippet('service')}
-                      className={`flex-1 py-1 rounded-md font-semibold transition ${
+                      className={`flex-1 px-2 py-1 rounded-md font-semibold transition ${
                         selectedCodeSnippet === 'service' ? 'bg-white text-emerald-800 shadow-2xs font-bold' : 'text-gray-500'
                       }`}
                     >
@@ -1784,6 +1784,26 @@ webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName'
                       {copiedKey === 'ios_start' ? 'Copied' : 'Copy'}
                     </button>
                   </div>
+
+                  <ol start={6} className="list-decimal list-inside space-y-1.5 text-gray-700 pt-1">
+                    <li>Create a second automation for when the car disconnects, and paste the end URL below:</li>
+                  </ol>
+
+                  <div className="flex gap-1 pt-1">
+                    <input
+                      type="text"
+                      readOnly
+                      value={currentUrls.endUrl}
+                      className="w-full bg-gray-50 border border-gray-200 px-2 py-1.5 rounded-lg text-[10px] font-mono text-gray-700"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => copyToClipboard(currentUrls.endUrl, 'ios_end')}
+                      className="px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold"
+                    >
+                      {copiedKey === 'ios_end' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1818,6 +1838,26 @@ webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName'
                       className="px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold"
                     >
                       {copiedKey === 'samsung_start' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+
+                  <ol start={4} className="list-decimal list-inside space-y-1.5 text-gray-700 pt-1">
+                    <li><strong>When the routine ends:</strong> Open website URL &gt; Paste the end URL below:</li>
+                  </ol>
+
+                  <div className="flex gap-1 pt-1">
+                    <input
+                      type="text"
+                      readOnly
+                      value={currentUrls.endUrl}
+                      className="w-full bg-gray-50 border border-gray-200 px-2 py-1.5 rounded-lg text-[10px] font-mono text-gray-700"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => copyToClipboard(currentUrls.endUrl, 'samsung_end')}
+                      className="px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold"
+                    >
+                      {copiedKey === 'samsung_end' ? 'Copied' : 'Copy'}
                     </button>
                   </div>
                 </div>

@@ -538,7 +538,7 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
                 Filters
             </div>
             
-            <div className="flex flex-col md:flex-row gap-3">
+            <div className="flex flex-col gap-3">
                 {/* Type Filter */}
                 <div className="flex p-1 bg-gray-100 rounded-lg shrink-0 overflow-x-auto gap-0.5">
                   <button 
@@ -603,7 +603,7 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
                 </div>
 
                 {/* Rego Filter */}
-                <div className="relative shrink-0 md:min-w-[140px]">
+                <div className="relative shrink-0">
                    <div className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400">
                       <Car size={14} />
                    </div>
@@ -818,9 +818,10 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
           isPending ? 'border-amber-300 border-l-4 border-l-amber-500 bg-amber-50/15' : 'border-gray-100'
         }`}>
           <div className="p-4">
-            <div className="flex justify-between items-start mb-3">
-              <div className="flex flex-col gap-1">
-                <div className="flex flex-wrap items-center gap-2">
+            {/* Badges on the left, distance and buttons on the right, then client and addresses over the full width */}
+            <div className="flex flex-wrap justify-between items-start gap-x-2 gap-y-1 mb-3">
+              <div className="contents">
+                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
                    {/* Verification Status Badge */}
                    {isPending && (
                      <button
@@ -885,7 +886,7 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
                 </div>
                 
                 {trip.clientName && (
-                  <div className="flex items-center text-xs font-semibold text-gray-700 mt-1 ml-1">
+                  <div className="order-1 w-full flex items-center text-xs font-semibold text-gray-700 mt-1 ml-1">
                     <Briefcase size={12} className="mr-1.5 text-gray-400" />
                     {trip.clientName}
                   </div>
@@ -914,7 +915,7 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
                   const endDisplay = eAddr && !eIsPlaceholder ? eAddr : (hasECoords ? `GPS: ${eLat!.toFixed(4)}, ${eLon!.toFixed(4)}` : 'No Destination Address');
 
                   return (
-                    <div className="space-y-1.5 mt-1.5 ml-0.5 text-xs">
+                    <div className="order-1 w-full space-y-1.5 mt-1.5 ml-0.5 text-xs">
                       {/* Route Line with Clickable Start and End Address Links */}
                       <div className="flex flex-wrap items-center gap-1.5">
                         {/* Start Address / Coords */}
@@ -1093,7 +1094,7 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
                   );
                 })()}
               </div>
-              <div className="text-right">
+              <div className="text-right shrink-0">
                 <div className="flex flex-col items-end">
                   {isCalibrationRecord(trip) ? (
                     <div className="flex flex-col items-end">
@@ -1112,7 +1113,8 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
                       {trip.distance?.toLocaleString()} <span className="text-sm font-normal text-gray-500">{distanceUnit}</span>
                     </div>
                   )}
-                  <div className={`flex gap-1 mt-1 ${isPending ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'} transition-opacity`}>
+                  {/* On verified trips the buttons wait for the mouse, but a touch screen has none, so there they always show */}
+                  <div className={`flex gap-1 mt-1 ${isPending ? '' : '[@media(hover:hover)_and_(pointer:fine)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'} transition-opacity`}>
                     {isPending && onOpenVerificationQueue && (
                       <button
                         type="button"

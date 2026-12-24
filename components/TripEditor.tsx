@@ -22,7 +22,7 @@ import {
   Home,
   Loader2
 } from 'lucide-react';
-import { predictTripTag, TripPrediction } from '../services/predictiveTaggingService';
+import { predictTripTag, fillEmptyFields, TripPrediction } from '../services/predictiveTaggingService';
 import { getEnabledTripReasons } from '../services/tripReasonsService';
 import { reverseGeocode, isPlaceholderAddress } from '../services/gpsService';
 import { getStoredHomeWorkConfig } from '../services/locationConfigService';
@@ -242,8 +242,9 @@ export const TripEditor: React.FC<TripEditorProps> = ({
   const handleApplyPrediction = () => {
     if (!prediction) return;
     if (prediction.predictedTripType) setTripType(prediction.predictedTripType);
-    if (prediction.predictedClient) setClientName(prediction.predictedClient);
-    if (prediction.predictedReason && !notes) setNotes(prediction.predictedReason);
+    const filled = fillEmptyFields(prediction, clientName, notes);
+    setClientName(filled.clientName);
+    setNotes(filled.notes);
     setAppliedPrediction(true);
   };
 
@@ -525,7 +526,7 @@ export const TripEditor: React.FC<TripEditorProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Start Odometer */}
             <div className="space-y-1">
               <label className="text-sm font-semibold text-gray-700 flex items-center">
@@ -537,7 +538,7 @@ export const TripEditor: React.FC<TripEditorProps> = ({
                     type="number"
                     value={startOdo}
                     onChange={(e) => setStartOdo(e.target.value)}
-                    className="flex-1 px-4 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none font-mono"
+                    className="flex-1 min-w-0 px-4 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none font-mono"
                     disabled={isDeleteMode}
                  />
                  <button 
@@ -568,7 +569,7 @@ export const TripEditor: React.FC<TripEditorProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* End Odometer */}
             <div className="space-y-1">
               <label className="text-sm font-semibold text-gray-700 flex items-center">
@@ -580,7 +581,7 @@ export const TripEditor: React.FC<TripEditorProps> = ({
                     type="number"
                     value={endOdo}
                     onChange={(e) => setEndOdo(e.target.value)}
-                    className="flex-1 px-4 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none font-mono"
+                    className="flex-1 min-w-0 px-4 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none font-mono"
                     disabled={isDeleteMode}
                  />
                  <button 
@@ -637,13 +638,13 @@ export const TripEditor: React.FC<TripEditorProps> = ({
                 )}
               </div>
 
-              <div className="flex gap-1.5">
+              <div className="flex flex-wrap gap-1.5">
                 <input
                   type="text"
                   value={startAddress}
                   onChange={(e) => setStartAddress(e.target.value)}
                   placeholder="e.g. 12 Smith St, Parramatta or Home"
-                  className="flex-1 px-3 py-2 border border-gray-300 rounded-xl bg-white text-gray-900 focus:ring-2 focus:ring-emerald-500 outline-none text-xs"
+                  className="flex-1 basis-full sm:basis-0 min-w-0 px-3 py-2 border border-gray-300 rounded-xl bg-white text-gray-900 focus:ring-2 focus:ring-emerald-500 outline-none text-xs"
                   disabled={isDeleteMode}
                 />
                 <button
@@ -721,13 +722,13 @@ export const TripEditor: React.FC<TripEditorProps> = ({
                 )}
               </div>
 
-              <div className="flex gap-1.5">
+              <div className="flex flex-wrap gap-1.5">
                 <input
                   type="text"
                   value={endAddress}
                   onChange={(e) => setEndAddress(e.target.value)}
                   placeholder="e.g. 88 George St, Sydney or Client Site"
-                  className="flex-1 px-3 py-2 border border-gray-300 rounded-xl bg-white text-gray-900 focus:ring-2 focus:ring-rose-500 outline-none text-xs"
+                  className="flex-1 basis-full sm:basis-0 min-w-0 px-3 py-2 border border-gray-300 rounded-xl bg-white text-gray-900 focus:ring-2 focus:ring-rose-500 outline-none text-xs"
                   disabled={isDeleteMode}
                 />
                 <button
@@ -907,7 +908,7 @@ export const TripEditor: React.FC<TripEditorProps> = ({
                </div>
              </div>
           ) : (
-            <div className="flex justify-between items-center">
+            <div className="flex flex-wrap justify-between items-center gap-y-2">
               {initialTrip ? (
                 <button 
                   onClick={handleDeleteClick}
@@ -921,7 +922,7 @@ export const TripEditor: React.FC<TripEditorProps> = ({
                 <div></div> // Spacer
               )}
             
-              <div className="flex space-x-3">
+              <div className="flex flex-1 basis-48 justify-end space-x-3">
                 <button 
                   onClick={onClose}
                   className="px-4 py-2 text-gray-600 hover:bg-gray-200 rounded-lg transition"

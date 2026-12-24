@@ -44,6 +44,22 @@ export function savePlaceRule(rule: PlaceRule): void {
   } catch (e) {}
 }
 
+// The server puts this many earlier trips into its question to Gemini, so no more than these are sent
+const RECENT_TRIPS_SENT = 10;
+
+/** Weekday and time as the driver saw them, e.g. "Monday 09:00 AM". The server may be in another time zone. */
+export function describeLocalTime(timestamp: string): string {
+  return new Date(timestamp).toLocaleString('en-US', { weekday: 'long', hour: '2-digit', minute: '2-digit' });
+}
+
+/** A suggestion only fills in what the driver left empty. It never replaces a client or reason the driver wrote. */
+export function fillEmptyFields(prediction: TripPrediction, clientName = '', notes = ''): { clientName: string; notes: string } {
+  return {
+    clientName: clientName.trim() ? clientName : prediction.predictedClient || '',
+    notes: notes.trim() ? notes : prediction.predictedReason || ''
+  };
+}
+
 /**
  * Predicts trip tags using server Gemini API, with instant local heuristic fallback.
  */
@@ -112,9 +128,10 @@ export async function predictTripTag(
         endAddress,
         distance,
         startTime,
+        localTime: describeLocalTime(startTime),
         vehicle,
         notes,
-        recentTrips: recentTrips.map(t => ({
+        recentTrips: recentTrips.slice(0, RECENT_TRIPS_SENT).map(t => ({
           startAddress: t.startLocation?.address,
           endAddress: t.endLocation?.address,
           tripType: t.tripType,

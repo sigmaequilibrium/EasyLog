@@ -21,6 +21,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { extractOdometerReading } from '../services/geminiService';
+import { parseOdometer } from '../services/odometerReading';
 import { Trip } from '../types';
 import {
   requestCameraPermission,
@@ -115,6 +116,8 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  // Counts every stop and start, so a camera that is still opening can tell that nobody wants it any more
+  const cameraRequestRef = useRef(0);
 
   // Helper to ensure stream is attached to video element as soon as it mounts
   const attachVideoElement = (element: HTMLVideoElement | null) => {
@@ -138,8 +141,10 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
   }, [isLiveCameraActive]);
 
   // Readings & Form State
-  const [scannedValue, setScannedValue] = useState<number | null>(prefilledValue || null);
+  const [scannedValue, setScannedValue] = useState<number | null>(null);
   const [manualOverride, setManualOverride] = useState<string>(prefilledValue ? prefilledValue.toString() : '');
+  // What the driver typed. The AI fills an empty or prefilled field, but it never replaces this.
+  const typedReadingRef = useRef('');
   const [notes, setNotes] = useState<string>(initialData?.notes || '');
   const [clientName, setClientName] = useState<string>(initialData?.clientName || '');
   const [tripType, setTripType] = useState<'work' | 'personal'>(initialData?.tripType || 'work');
@@ -167,6 +172,7 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
 
   // Stop camera tracks helper
   const stopCameraStream = () => {
+    cameraRequestRef.current += 1;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
@@ -175,6 +181,7 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
       videoRef.current.srcObject = null;
     }
     setIsLiveCameraActive(false);
+    setIsCameraStarting(false);
     setIsTorchOn(false);
   };
 
@@ -183,10 +190,14 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
     setError(null);
     setCameraErrorMessage(null);
     setCameraPermissionDenied(false);
-    setIsCameraStarting(true);
 
     // Stop any existing stream
     stopCameraStream();
+    setIsCameraStarting(true);
+
+    // The scanner was closed, or a newer start took over, while this camera was still opening
+    const request = cameraRequestRef.current;
+    const isOutdated = () => request !== cameraRequestRef.current;
 
     if (!navigator.mediaDevices?.getUserMedia) {
       setIsCameraStarting(false);
@@ -209,6 +220,7 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
           audio: false
         });
       } catch (tier1Err) {
+        if (isOutdated()) return;
         console.warn('Tier 1 camera constraints failed, attempting fallback:', tier1Err);
         // Tier 2: Try facingMode only without strict resolution
         try {
@@ -217,6 +229,7 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
             audio: false
           });
         } catch (tier2Err) {
+          if (isOutdated()) return;
           console.warn('Tier 2 camera facingMode failed, attempting basic video:', tier2Err);
           // Tier 3: Basic generic video constraint
           stream = await navigator.mediaDevices.getUserMedia({
@@ -228,6 +241,11 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
 
       if (!stream) {
         throw new Error('Unable to acquire camera video stream.');
+      }
+
+      if (isOutdated()) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
       }
 
       streamRef.current = stream;
@@ -259,6 +277,7 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
       }
       setZoomLevel(1);
     } catch (err: any) {
+      if (isOutdated()) return;
       setIsCameraStarting(false);
       setIsLiveCameraActive(false);
 
@@ -382,6 +401,7 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
     stopCameraStream();
 
     setPreviewUrl(dataUrl);
+    setScannedValue(null);
     setIsManualEntry(false);
     analyzeImage(dataUrl);
   };
@@ -451,10 +471,10 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
         setIsProcessing(false);
         if (reading !== null && reading > 0) {
           setScannedValue(reading);
-          setManualOverride(reading.toString());
+          if (!typedReadingRef.current) setManualOverride(reading.toString());
           setError(null);
         } else {
-          if (!manualOverride) {
+          if (!manualOverride && !typedReadingRef.current) {
             setError('Could not detect an odometer reading. Please ensure the numbers are clear and well-lit, or enter manually below.');
           }
         }
@@ -478,7 +498,7 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
     setError(null);
     setIsProcessing(true);
     setScannedValue(null);
-    if (!prefilledValue) setManualOverride('');
+    if (!prefilledValue && !typedReadingRef.current) setManualOverride('');
     setIsManualEntry(false);
 
     try {
@@ -502,7 +522,10 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
     setIsManualEntry(true);
     setPreviewUrl(null);
     setScannedValue(null);
-    if (!prefilledValue) setManualOverride('');
+    if (!prefilledValue) {
+      setManualOverride('');
+      typedReadingRef.current = '';
+    }
     setError(null);
   };
 
@@ -529,7 +552,7 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
   };
 
   const confirmValue = () => {
-    const finalValue = parseInt(manualOverride.replace(/[^0-9]/g, ''), 10);
+    const finalValue = parseOdometer(manualOverride);
     if (isNaN(finalValue) || finalValue < 0) {
       setError('Please enter a valid reading.');
       return;
@@ -757,7 +780,9 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
                     <button
                       type="button"
                       onClick={async () => {
+                        const request = cameraRequestRef.current;
                         const res = await requestCameraPermission();
+                        if (request !== cameraRequestRef.current) return;
                         if (res.granted) {
                           startLiveCamera();
                         } else {
@@ -973,6 +998,7 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
                     value={manualOverride}
                     onChange={(e) => {
                       setManualOverride(e.target.value);
+                      typedReadingRef.current = e.target.value;
                       setError(null);
                     }}
                     placeholder={isProcessing ? 'Analyzing...' : 'Enter reading...'}
@@ -988,7 +1014,11 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
                 {scannedValue !== null && scannedValue > 0 && !error && (
                   <p className="text-emerald-600 text-[11px] font-semibold flex items-center gap-1 mt-1">
                     <CheckCircle2 size={12} />
-                    <span>AI auto-detected from dashboard photo</span>
+                    <span>
+                      {manualOverride === scannedValue.toString()
+                        ? 'AI auto-detected from dashboard photo'
+                        : `The AI read ${scannedValue.toLocaleString()} ${distanceUnit} from the photo.${manualOverride ? ' Your own entry stays.' : ''}`}
+                    </span>
                   </p>
                 )}
               </div>

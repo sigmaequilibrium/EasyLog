@@ -21,6 +21,7 @@ import { sendCalibrationReminderNotification } from './services/pushNotification
 import { getStoredHomeWorkConfig, evaluateTripPurpose, isLocationMatch } from './services/locationConfigService';
 import { CarFront, Play, Square, Briefcase, Settings as SettingsIcon, X, CheckCircle2, User, ExternalLink, AlertCircle, AlertTriangle, Zap, ArrowRight, CornerDownRight, HardDrive, Navigation, Camera, Bluetooth, Shield, UserX, Radio, Map, BookOpen, Info, FileCheck, Clock, Gauge } from 'lucide-react';
 import { saveSnapshotToFolder, checkDirectoryConnection, listExternalBackups, loadBackupFile, connectDirectory, getConnectedFolderName, disconnectDirectory } from './services/storageService';
+import { APP_VERSION } from './version';
 
 // Key for Local Storage - EasyLog
 const STORAGE_KEY_TRIPS = 'easylog_trips';
@@ -2054,7 +2055,8 @@ export default function App() {
       })
     ].join('\n');
 
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    // The mark at the start tells Excel that the file is UTF-8
+    const blob = new Blob(['\uFEFF', csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement('a');
     const url = URL.createObjectURL(blob);
     link.setAttribute('href', url);
@@ -2293,9 +2295,9 @@ export default function App() {
         {unverifiedTrips.length > 0 && (
           <div 
             onClick={() => setIsVerificationModalOpen(true)}
-            className="bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 rounded-2xl p-4 text-white shadow-md shadow-amber-500/20 border border-amber-400/30 flex items-start justify-between gap-3 cursor-pointer hover:shadow-lg transition-all transform hover:-translate-y-0.5 group animate-fade-in"
+            className="bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 rounded-2xl p-4 text-white shadow-md shadow-amber-500/20 border border-amber-400/30 flex flex-wrap items-start justify-between gap-3 cursor-pointer hover:shadow-lg transition-all transform hover:-translate-y-0.5 group animate-fade-in"
           >
-            <div className="flex items-start space-x-3">
+            <div className="flex items-start space-x-3 flex-1 basis-36">
               <div className="p-2 bg-white/20 backdrop-blur-md rounded-xl shrink-0 mt-0.5 group-hover:scale-105 transition-transform">
                 <FileCheck size={20} className="text-white" />
               </div>
@@ -2592,11 +2594,11 @@ export default function App() {
               className="hover:text-indigo-600 font-medium transition flex items-center"
             >
               <Info size={12} className="mr-1" />
-              v2.0.0
+              v{APP_VERSION}
             </button>
           </div>
           <p className="text-[10px] text-gray-400">
-            EasyLog • 100% on-device private logbook
+            EasyLog • Your logbook is stored on this device
           </p>
         </footer>
 

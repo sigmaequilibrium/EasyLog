@@ -59,6 +59,8 @@ export const OdometerCalibrationModal: React.FC<OdometerCalibrationModalProps> =
   const [showScanner, setShowScanner] = useState<boolean>(false);
   const [showAtoGuide, setShowAtoGuide] = useState<boolean>(false);
   const [showPhotoZoom, setShowPhotoZoom] = useState<boolean>(false);
+  // The reading the driver typed or confirmed. The AI never replaces it.
+  const ownReadingRef = useRef('');
 
   useEffect(() => {
     if (isOpen) {
@@ -66,6 +68,7 @@ export const OdometerCalibrationModal: React.FC<OdometerCalibrationModalProps> =
       setVehicle(v);
       const appOdo = v ? lastKnownOdoForVehicle(v) : null;
       setPhysicalOdo(appOdo !== null ? appOdo.toString() : '');
+      ownReadingRef.current = '';
       setPhotoUrl(undefined);
       setIsAnalyzingPhoto(false);
       setShowScanner(false);
@@ -120,6 +123,7 @@ export const OdometerCalibrationModal: React.FC<OdometerCalibrationModalProps> =
 
   const handleScanComplete = (value: number, imageUrl: string) => {
     setPhysicalOdo(value.toString());
+    ownReadingRef.current = value.toString();
     setPhotoUrl(imageUrl);
     setShowScanner(false);
     showNotification?.(`Cluster scanned: ${value.toLocaleString()} ${distanceUnit}`, 'success');
@@ -138,7 +142,12 @@ export const OdometerCalibrationModal: React.FC<OdometerCalibrationModalProps> =
 
       try {
         const detectedReading = await extractOdometerReading(compressedDataUrl);
-        if (detectedReading !== null && detectedReading > 0) {
+        if (detectedReading !== null && detectedReading > 0 && ownReadingRef.current) {
+          showNotification?.(
+            `The AI read ${detectedReading.toLocaleString()} ${distanceUnit} from the photo. Your own entry stays.`,
+            'success'
+          );
+        } else if (detectedReading !== null && detectedReading > 0) {
           setPhysicalOdo(detectedReading.toString());
           showNotification?.(
             `AI detected cluster reading: ${detectedReading.toLocaleString()} ${distanceUnit}!`,
@@ -210,6 +219,7 @@ export const OdometerCalibrationModal: React.FC<OdometerCalibrationModalProps> =
                   setVehicle(newV);
                   const o = lastKnownOdoForVehicle(newV);
                   setPhysicalOdo(o !== null ? o.toString() : '');
+                  ownReadingRef.current = '';
                 }}
                 className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-200 rounded-xl text-gray-800 font-mono font-medium focus:ring-2 focus:ring-amber-500 outline-none"
               >
@@ -333,7 +343,10 @@ export const OdometerCalibrationModal: React.FC<OdometerCalibrationModalProps> =
                 <input
                   type="number"
                   value={physicalOdo}
-                  onChange={(e) => setPhysicalOdo(e.target.value)}
+                  onChange={(e) => {
+                    setPhysicalOdo(e.target.value);
+                    ownReadingRef.current = e.target.value;
+                  }}
                   placeholder={currentAppOdo.toString()}
                   className="w-full px-4 py-3 text-lg font-mono font-bold bg-white border border-gray-300 rounded-2xl focus:ring-2 focus:ring-amber-500 focus:border-amber-500 outline-none text-gray-900 shadow-2xs"
                 />

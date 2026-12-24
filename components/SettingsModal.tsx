@@ -83,6 +83,8 @@ import {
   NotificationStatus,
   NotificationPreferences,
 } from '../services/pushNotificationService';
+import { DATA_SHARING } from '../services/dataSharing';
+import { APP_VERSION, APP_BUILD_DATE } from '../version';
 
 export type SettingsTab = 'setup' | 'reasons' | 'automation' | 'locations' | 'notifications' | 'data' | 'guide' | 'about';
 
@@ -183,10 +185,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // App Update Check State
   const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'latest' | 'update-available' | 'offline'>('idle');
   const [lastCheckTime, setLastCheckTime] = useState<string | null>(null);
-
-  // App Build Info
-  const APP_VERSION = "2.0.0";
-  const APP_BUILD_DATE = "2026-09-25";
 
   // Detect Locale
   const locale = typeof navigator !== 'undefined' ? navigator.language : undefined;
@@ -2721,14 +2719,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* Privacy & Zero-Cloud Guarantee */}
+              {/* Privacy: what is sent, when and to whom */}
               <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-2xl p-4 space-y-2">
                 <div className="font-bold text-emerald-950 text-xs flex items-center">
                   <Lock size={14} className="mr-1.5 text-emerald-600" />
-                  100% On-Device Privacy Guarantee
+                  Privacy: What Leaves Your Device
                 </div>
                 <p className="text-[11px] text-emerald-800 leading-relaxed">
-                  Your location coordinates, odometer photos, and logbook entries are processed and stored exclusively on your device. EasyLog has zero external telemetry, zero tracking ads, and zero third-party cloud analytics.
+                  Your logbook, photos and settings are stored on this device. EasyLog has zero external telemetry, zero tracking ads, and zero third-party cloud analytics. It does send the following:
+                </p>
+                <ul className="space-y-1.5 text-[11px] text-emerald-800 leading-relaxed">
+                  {DATA_SHARING.map((item) => (
+                    <li key={item.title}>
+                      <strong>{item.title}:</strong> {item.text}
+                    </li>
+                  ))}
+                </ul>
+                <p className="text-[11px] text-emerald-800 leading-relaxed">
+                  Every service your device contacts also sees your internet address.
                 </p>
               </div>
 
@@ -2740,7 +2748,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* Footer */}
         <div className="px-5 py-3 bg-gray-50 border-t border-gray-100 flex justify-between items-center shrink-0">
           <div className="text-[10px] text-gray-400">
-            EasyLog • Privacy-first logbook
+            EasyLog • Your logbook is stored on this device
           </div>
           <button
             type="button"
