@@ -99,8 +99,10 @@ interface SettingsModalProps {
   onConnectFolder: () => Promise<boolean>;
   onRefreshExternal: () => void;
   onRestoreSnapshot: (backup: Backup, isExternal: boolean) => void;
-  onDownloadSnapshot: (backup: Backup) => void;
+  onDownloadSnapshot: (backup: Backup, isExternal: boolean) => void;
   onRestoreFile: (file: File) => void;
+  onExportLogbook: () => void;
+  hasTrips: boolean;
   onArchiveAndReset: () => void;
   vehicles: string[];
   onAddVehicle: (reg: string) => void;
@@ -140,6 +142,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRestoreSnapshot,
   onDownloadSnapshot,
   onRestoreFile,
+  onExportLogbook,
+  hasTrips,
   onArchiveAndReset,
   vehicles,
   onAddVehicle,
@@ -175,9 +179,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [editingVehicleId, setEditingVehicleId] = useState<string | null>(null);
   const [editVehicleValue, setEditVehicleValue] = useState('');
   
-  // Confirmation states
+  // Confirmation state
   const [isResetConfirming, setIsResetConfirming] = useState(false);
-  const [isRestoreConfirming, setIsRestoreConfirming] = useState(false);
 
   // Guide Accordion State
   const [openGuideSection, setOpenGuideSection] = useState<string>('gps-tracking');
@@ -362,7 +365,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (isOpen) {
       setActiveWorkflowTab(initialTab);
       setIsResetConfirming(false);
-      setIsRestoreConfirming(false);
       setNewVehicle('');
       setEditingVehicleId(null);
       refreshPermissionsState();
@@ -429,7 +431,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       onRestoreFile(file);
     }
     if (fileInputRef.current) fileInputRef.current.value = '';
-    setIsRestoreConfirming(false);
   };
 
   const handleConnectClick = async () => {
@@ -2150,14 +2151,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Instant JSON Export & Import
                 </h3>
                 <p className="text-[11px] text-gray-500">
-                  Export your full trip history to a JSON file or restore from a previous backup.
+                  Export your full trip history, photos and settings to a JSON file or restore from a previous backup.
                 </p>
 
                 <div className="grid grid-cols-2 gap-2.5">
                   <button 
                     type="button"
-                    onClick={() => backups.length > 0 && onDownloadSnapshot(backups[0])}
-                    disabled={backups.length === 0}
+                    onClick={onExportLogbook}
+                    disabled={!hasTrips}
                     className="py-2.5 px-3 bg-white border border-gray-300 hover:border-gray-400 text-gray-800 text-xs font-bold rounded-xl transition flex items-center justify-center shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Download size={14} className="mr-1.5 text-emerald-600" />
@@ -2224,7 +2225,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             {new Date(backup.timestamp).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}
                           </div>
                           <div className="text-[10px] text-gray-500 mt-0.5">
-                            {backup.tripCount} trip{backup.tripCount === 1 ? '' : 's'} • {formatBytes(backup.sizeBytes)}
+                            {backup.tripCount !== undefined && `${backup.tripCount} trip${backup.tripCount === 1 ? '' : 's'} • `}{formatBytes(backup.sizeBytes)}
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5">
@@ -2238,7 +2239,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </button>
                           <button 
                             type="button"
-                            onClick={() => onDownloadSnapshot(backup)}
+                            onClick={() => onDownloadSnapshot(backup, snapshotStorageTab === 'external')}
                             className="p-1.5 text-gray-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition"
                             title="Download JSON File"
                           >

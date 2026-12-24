@@ -17,3 +17,52 @@ for (const width of [320, 360, 390, 430]) {
     }
   });
 }
+
+test('adding a client changes neither the distance nor the readings', async ({ page, open }) => {
+  const before = trip('t1', {
+    start: { value: 45200.3, timestamp: '2026-12-20T09:00:17+11:00' },
+    end: { value: 45212, timestamp: '2026-12-20T09:20:42+11:00' },
+    distance: 12.4
+  });
+  const app = await open({ trips: [before] });
+  await page.getByTitle('Edit Trip').click();
+  await dialog(page).getByPlaceholder(/Acme/).fill('Smith & Co');
+  await page.getByRole('button', { name: 'Save Trip' }).click();
+  const [{ clientName, start, end, distance }] = await app.stored('easylog_trips');
+  expect({ clientName, start: start.value, end: end.value, distance }).toEqual({ clientName: 'Smith & Co', start: 45200.3, end: 45212, distance: 12.4 });
+  // The form has no seconds. The saved times keep theirs.
+  expect([start.timestamp, end.timestamp].map(Date.parse)).toEqual([before.start.timestamp, before.end!.timestamp].map(Date.parse));
+});
+
+test('another reading changes the distance', async ({ page, open }) => {
+  const app = await open({ trips: [trip('t1', { distance: 9.7 })] });
+  await page.getByTitle('Edit Trip').click();
+  await dialog(page).locator('input[type="number"]').nth(1).fill('45215');
+  await page.getByRole('button', { name: 'Save Trip' }).click();
+  await expect.poll(async () => (await app.stored('easylog_trips'))[0].distance).toBe(15);
+});
+
+test('the end odometer of a finished trip cannot be left empty', async ({ page, open }) => {
+  const app = await open();
+  await page.getByTitle('Edit Trip').click();
+  await dialog(page).locator('input[type="number"]').nth(1).fill('');
+  await page.getByRole('button', { name: 'Save Trip' }).click();
+  await expect(page.getByText('End odometer value is required.')).toBeVisible();
+  expect(await app.stored('easylog_trips')).toEqual([trip('t1')]);
+});
+
+test('the places chosen in the editor are saved with their coordinates', async ({ page, open }) => {
+  const home = { name: 'Home', address: '14 King St, Rockdale NSW', latitude: -33.95, longitude: 151.14, radiusMeters: 250 };
+  const work = { name: 'Office / Work', address: '20 Bridge St, Sydney NSW', latitude: -33.864, longitude: 151.209, radiusMeters: 250 };
+  const app = await open({ trips: [], storage: { easylog_home_work_config: { home, work, autoDetectHomeAsPersonal: true, autoDetectWorkAsBusiness: true, itinerantWorkerMode: false } } });
+  await page.getByRole('button', { name: 'Add Trip' }).click();
+  await dialog(page).locator('input[type="number"]').nth(0).fill('45210');
+  await dialog(page).locator('input[type="number"]').nth(1).fill('45225');
+  await dialog(page).getByRole('button', { name: /Home/ }).first().click();
+  await dialog(page).getByRole('button', { name: /Work$/ }).last().click();
+  await page.getByRole('button', { name: 'Save Trip' }).click();
+  await expect.poll(async () => (await app.stored('easylog_trips'))[0]).toMatchObject({
+    startLocation: { address: home.address, latitude: home.latitude, longitude: home.longitude },
+    endLocation: { address: work.address, latitude: work.latitude, longitude: work.longitude }
+  });
+});

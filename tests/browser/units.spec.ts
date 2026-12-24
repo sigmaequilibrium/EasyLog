@@ -1,0 +1,61 @@
+import type { Page } from '@playwright/test';
+import { expect, question, runningTrip, summary, test, trip } from './app';
+
+const trips = [
+  trip('t2', { start: { value: 45300, timestamp: '2026-12-21T09:00:00+11:00' }, end: { value: 45312, timestamp: '2026-12-21T09:20:00+11:00' }, distance: 12.3 }),
+  trip('t1', { end: { value: 45300, timestamp: '2026-12-20T10:20:00+11:00' }, distance: 100 })
+];
+
+const chooseUnit = async (page: Page, unit: RegExp) => {
+  await page.getByTitle('Settings', { exact: true }).click();
+  await page.getByRole('button', { name: unit }).click();
+};
+const answer = async (page: Page, choice: RegExp | string) => {
+  await question(page).getByRole('button', { name: choice }).click();
+  await page.getByRole('button', { name: 'Done' }).click();
+};
+const numbers = (stored: typeof trips) => stored.map(({ start, end, distance }) => [start.value, end!.value, distance]);
+
+test('switching to miles can convert the saved trips, and back again', async ({ page, open }) => {
+  const app = await open({ trips });
+  await chooseUnit(page, /Imperial/);
+  await expect(question(page)).toContainText('Your logbook has 2 trips');
+  await answer(page, /^Convert the numbers/);
+  await expect(summary(page, 'Total Mi')).toHaveText('69.7');
+  expect(numbers(await app.stored('easylog_trips'))).toEqual([[28148.115, 28155.571, 7.643], [28085.978, 28148.115, 62.137]]);
+  const [snapshot] = await app.stored('easylog_backups');
+  expect([snapshot.unit, numbers(snapshot.data)]).toEqual(['km', numbers(trips)]);
+
+  await chooseUnit(page, /Metric/);
+  await answer(page, /^Convert the numbers/);
+  await expect(summary(page, 'Total Km')).toHaveText('112.3');
+  const back = numbers(await app.stored('easylog_trips'));
+  numbers(trips).flat().forEach((number, i) => expect(Math.abs(back.flat()[i]! - number!)).toBeLessThan(0.1));
+});
+
+test('a running trip is converted as well', async ({ page, open }) => {
+  await open({ storage: { easylog_active_trip: runningTrip('a1') } });
+  await chooseUnit(page, /Imperial/);
+  await answer(page, /^Convert the numbers/);
+  await expect(page.getByText('Start Odo: 28,092.2 mi')).toBeVisible();
+  await page.getByRole('button', { name: /End Trip & Save/ }).click();
+  await page.getByRole('button', { name: 'Adjust' }).click();
+  await page.locator('input[type="number"]').fill('28100');
+  await expect(page.getByText('7.8 mi')).toBeVisible();
+});
+
+test('switching to miles can keep the numbers', async ({ page, open }) => {
+  const app = await open({ trips });
+  await chooseUnit(page, /Imperial/);
+  await answer(page, /^Keep the numbers/);
+  await expect(summary(page, 'Total Mi')).toHaveText('112.3');
+  expect(await app.stored('easylog_trips')).toEqual(trips);
+});
+
+test('switching to miles can be called off', async ({ page, open }) => {
+  const app = await open({ trips });
+  await chooseUnit(page, /Imperial/);
+  await answer(page, 'Cancel');
+  await expect(summary(page, 'Total Km')).toHaveText('112.3');
+  expect(await app.stored('easylog_trips')).toEqual(trips);
+});

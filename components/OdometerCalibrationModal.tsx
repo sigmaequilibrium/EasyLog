@@ -34,7 +34,8 @@ interface OdometerCalibrationModalProps {
   vehicles: string[];
   selectedVehicle?: string;
   history: Trip[];
-  onSaveCalibrationTrip: (trip: Trip) => void;
+  /** Returns false when the entry could not be saved. Then the dialog stays open. */
+  onSaveCalibrationTrip: (trip: Trip) => boolean;
   lastKnownOdoForVehicle: (reg: string) => number | null;
   distanceUnit: 'km' | 'mi';
   showNotification?: (msg: string, type?: 'success' | 'error') => void;
@@ -111,7 +112,7 @@ export const OdometerCalibrationModal: React.FC<OdometerCalibrationModalProps> =
       notes
     );
 
-    onSaveCalibrationTrip(calibrationTrip);
+    if (!onSaveCalibrationTrip(calibrationTrip)) return;
     showNotification?.(
       currentAppOdo === 0
         ? `Initial odometer baseline set to ${parsedPhysicalOdo.toLocaleString()} ${distanceUnit} for ${vehicle}! Kept separate from travelled distance.`

@@ -1,39 +1,26 @@
-import { test as base, type Locator, type Page, type Route } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import { test as base, expect, type Locator, type Page, type Route } from '@playwright/test';
 import type { Trip } from '../../types';
+import { trip } from '../support/trip';
 
-export { expect } from '@playwright/test';
+export { expect };
+export { runningTrip, trip } from '../support/trip';
 
 /** The time in every test: Thursday 24 December 2026, 10:00 in Sydney. */
 const NOW = '2026-12-24T10:00:00+11:00';
 
 interface OpenOptions {
   trips?: Trip[];
-  /** More localStorage values. Strings are stored as they are, everything else as JSON. */
+  /** More localStorage values. Strings are stored as they are, undefined not at all, everything else as JSON. */
   storage?: Record<string, unknown>;
+  /** What comes after the address, such as "?action=start_trip". */
+  search?: string;
   /** The JSON answer to a request to /api or to an outside service. Undefined lets the request fail. */
   answer?: (url: URL) => unknown;
 }
 
-/** A finished trip of 10 km in car ABC123. A test names only what matters to it. */
-export function trip(id: string, changes: Partial<Trip> = {}): Trip {
-  return {
-    id,
-    status: 'completed',
-    verificationStatus: 'verified',
-    start: { value: 45200, timestamp: '2026-12-20T09:00:00+11:00' },
-    end: { value: 45210, timestamp: '2026-12-20T09:20:00+11:00' },
-    distance: 10,
-    registrationNumber: 'ABC123',
-    tripType: 'work',
-    trackingMode: 'gps',
-    startLocation: { latitude: -33.8688, longitude: 151.2093, address: '1 George St, Sydney NSW 2000' },
-    endLocation: { latitude: -33.8143, longitude: 151, address: '10 Church St, Parramatta NSW 2150' },
-    ...changes
-  };
-}
-
 /** Opens the app on a phone that already has a car and the given trips. Nothing leaves this computer. */
-async function openApp(page: Page, baseURL: string, { trips = [trip('t1')], storage = {}, answer }: OpenOptions) {
+async function openApp(page: Page, baseURL: string, { trips = [trip('t1')], storage = {}, search = '', answer }: OpenOptions) {
   const requests: { url: URL; body: any }[] = [];
   await page.context().route('**/*', async (route: Route) => {
     const url = new URL(route.request().url());
@@ -57,10 +44,10 @@ async function openApp(page: Page, baseURL: string, { trips = [trip('t1')], stor
     if (sessionStorage.getItem('test_storage_ready')) return;
     sessionStorage.setItem('test_storage_ready', 'true');
     for (const [key, value] of entries) localStorage.setItem(key, value);
-  }, Object.entries(values).map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)]));
+  }, Object.entries(values).filter(([, value]) => value !== undefined).map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)]));
 
   await page.clock.setFixedTime(NOW);
-  await page.goto('/');
+  await page.goto(`/${search}`);
   return {
     /** Every request to /api and to outside services so far. */
     requests,
@@ -87,6 +74,28 @@ export function cutOff(element: Locator): Promise<number> {
 
 /** The front window of the app. */
 export const dialog = (page: Page) => page.locator('div.fixed.inset-0').last();
+
+/** A question that has to be answered before the app goes on. */
+export const question = (page: Page) => page.getByRole('alertdialog');
+
+/** A number of the logbook summary, such as "Total Km" or "Biz Use". */
+export const summary = (page: Page, label: string) => page.getByText(label, { exact: true }).locator('xpath=preceding-sibling::div');
+
+/** Commits the first trip of the review queue as a personal one. */
+export async function commitAsPersonal(page: Page, reason: string) {
+  await page.getByRole('button', { name: /Review & Commit/ }).click();
+  await dialog(page).getByRole('button', { name: 'Personal' }).first().click();
+  await dialog(page).getByPlaceholder(/Client consultation/).first().fill(reason);
+  await dialog(page).getByRole('button', { name: 'Verify & Commit' }).first().click();
+  await expect(page.getByText(/committed to logbook/)).toBeVisible();
+  await page.getByLabel('Close verification modal').click();
+}
+
+/** The name and the text of the file that a click downloads. */
+export async function downloadFrom(page: Page, button: Locator) {
+  const [download] = await Promise.all([page.waitForEvent('download'), button.click()]);
+  return { name: download.suggestedFilename(), text: await readFile(await download.path(), 'utf8') };
+}
 
 type App = Awaited<ReturnType<typeof openApp>>;
 

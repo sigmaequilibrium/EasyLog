@@ -20,6 +20,8 @@ import {
 import { Trip, LocationPoint } from '../types';
 import { predictTripTag, fillEmptyFields, TripPrediction } from '../services/predictiveTaggingService';
 import { formatDuration } from '../services/gpsService';
+import { ROUTE_TOLERANCE, simplifyRoute } from '../services/route';
+import { formatDistance } from '../services/units';
 
 // Monkeypatch Leaflet DomUtil.getPosition to prevent "Cannot read properties of undefined (reading '_leaflet_pos')"
 // when map elements are detached, animated, or cleaned up.
@@ -44,7 +46,7 @@ interface TripMapModalProps {
   trip: Trip | null;
   allTrips?: Trip[];
   distanceUnit?: 'km' | 'mi';
-  onUpdateTrip?: (updatedTrip: Trip) => void;
+  onUpdateTrips?: (ids: string[], update: (trip: Trip) => Trip, isAutomatic?: boolean) => boolean;
   showNotification?: (msg: string, type?: 'success' | 'error') => void;
 }
 
@@ -54,7 +56,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
   trip,
   allTrips = [],
   distanceUnit = 'km',
-  onUpdateTrip,
+  onUpdateTrips,
   showNotification
 }) => {
   const mapContainerRef = useRef<HTMLDivElement>(null);
@@ -108,14 +110,13 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
         .then((res) => res.json())
         .then((data) => {
           if (!isCancelled && data?.routes?.[0]?.geometry?.coordinates) {
-            const coords: [number, number][] = data.routes[0].geometry.coordinates.map(
+            const coords = simplifyRoute(data.routes[0].geometry.coordinates.map(
               ([lon, lat]: [number, number]) => [lat, lon] as [number, number]
-            );
+            ), ROUTE_TOLERANCE);
             if (coords.length > 1) {
               setActualRouteCoords(coords);
-              if (onUpdateTrip) {
-                onUpdateTrip({ ...trip, routeCoordinates: coords });
-              }
+              const isRecorded = (newest: Trip) => !!newest.routeCoordinates && newest.routeCoordinates.length > 1;
+              onUpdateTrips?.([trip.id], newest => (isRecorded(newest) ? newest : { ...newest, routeCoordinates: coords }), true);
             }
           }
         })
@@ -322,7 +323,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
           icon: createPin('#10b981', '🟢 Start')
         })
           .addTo(markersLayer)
-          .bindPopup(`<b>Trip Start</b><br>${trip.startLocation?.address || 'Start Location'}<br>Odo: ${trip.start.value} ${distanceUnit}`);
+          .bindPopup(`<b>Trip Start</b><br>${trip.startLocation?.address || 'Start Location'}<br>Odo: ${formatDistance(trip.start.value)} ${distanceUnit}`);
       }
 
       // End Marker
@@ -332,7 +333,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
           icon: createPin('#f43f5e', '🔴 Destination')
         })
           .addTo(markersLayer)
-          .bindPopup(`<b>Destination</b><br>${trip.endLocation?.address || 'End Location'}<br>Odo: ${trip.end?.value || 'N/A'} ${distanceUnit}`);
+          .bindPopup(`<b>Destination</b><br>${trip.endLocation?.address || 'End Location'}<br>Odo: ${trip.end?.value ? formatDistance(trip.end.value) : 'N/A'} ${distanceUnit}`);
       }
 
       // Draw Route Polyline (Actual Road Route)
@@ -384,7 +385,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
             color: t.tripType === 'personal' ? '#10b981' : '#4f46e5',
             fillColor: t.tripType === 'personal' ? '#34d399' : '#818cf8',
             fillOpacity: 0.8
-          }).addTo(markersLayer).bindPopup(`<b>${(t.tripType || 'work').toUpperCase()} Trip</b><br>${t.startLocation?.address || ''}<br>${t.distance || 0} ${distanceUnit}`);
+          }).addTo(markersLayer).bindPopup(`<b>${(t.tripType || 'work').toUpperCase()} Trip</b><br>${t.startLocation?.address || ''}<br>${formatDistance(t.distance || 0)} ${distanceUnit}`);
         }
 
         if (eLat && eLon) {
@@ -415,28 +416,26 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
   if (!isOpen || !trip) return null;
 
   const handleApplyPrediction = () => {
-    if (!prediction || !onUpdateTrip || !trip) return;
+    if (!prediction || !onUpdateTrips || !trip) return;
 
-    const updated: Trip = {
-      ...trip,
+    const isSaved = onUpdateTrips([trip.id], newest => ({
+      ...newest,
       tripType: prediction.predictedTripType,
-      ...fillEmptyFields(prediction, trip.clientName, trip.notes)
-    };
-
-    onUpdateTrip(updated);
+      ...fillEmptyFields(prediction, newest.clientName, newest.notes)
+    }));
+    if (!isSaved) return;
     setAppliedPrediction(true);
     showNotification?.(`Applied AI Tagging: ${prediction.predictedTripType.toUpperCase()} (${prediction.confidence}% confidence)`, 'success');
   };
 
   const handleQuickTag = (type: 'work' | 'personal', customTag?: string) => {
-    if (!onUpdateTrip || !trip) return;
-    const updated: Trip = {
-      ...trip,
+    if (!onUpdateTrips || !trip) return;
+    const isSaved = onUpdateTrips([trip.id], newest => ({
+      ...newest,
       tripType: type,
-      notes: customTag ? (trip.notes ? `${trip.notes} • ${customTag}` : customTag) : trip.notes
-    };
-    onUpdateTrip(updated);
-    showNotification?.(`Tagged trip as ${type.toUpperCase()}`, 'success');
+      notes: customTag ? (newest.notes ? `${newest.notes} • ${customTag}` : customTag) : newest.notes
+    }));
+    if (isSaved) showNotification?.(`Tagged trip as ${type.toUpperCase()}`, 'success');
   };
 
   return (
@@ -464,7 +463,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-gray-400">
-                {new Date(trip.start.timestamp).toLocaleDateString()} • {trip.registrationNumber || 'Vehicle'} • {trip.distance || 0} {distanceUnit}
+                {new Date(trip.start.timestamp).toLocaleDateString()} • {trip.registrationNumber || 'Vehicle'} • {formatDistance(trip.distance || 0)} {distanceUnit}
               </p>
             </div>
           </div>
@@ -540,7 +539,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
           <div className="absolute top-3 left-3 z-10 flex items-center space-x-2">
             <div className="bg-black/75 backdrop-blur-md text-white px-3 py-1.5 rounded-xl shadow-lg border border-white/10 text-xs font-mono flex items-center space-x-1.5">
               <span className="text-emerald-400 font-bold text-sm">
-                {trip.distance || 0}
+                {formatDistance(trip.distance || 0)}
               </span>
               <span className="text-gray-300 font-sans uppercase text-[10px]">
                 {distanceUnit}
@@ -673,7 +672,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
                 {trip.startLocation?.address || 'Start Coordinates Logged'}
               </p>
               <div className="text-[10px] text-gray-500 font-mono">
-                Odometer: {trip.start.value.toLocaleString()} {distanceUnit}
+                Odometer: {formatDistance(trip.start.value)} {distanceUnit}
               </div>
             </div>
 
@@ -687,7 +686,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
                 {trip.endLocation?.address || 'Destination Coordinates Logged'}
               </p>
               <div className="text-[10px] text-gray-500 font-mono">
-                Odometer: {trip.end ? `${trip.end.value.toLocaleString()} ${distanceUnit}` : 'In progress'}
+                Odometer: {trip.end ? `${formatDistance(trip.end.value)} ${distanceUnit}` : 'In progress'}
               </div>
             </div>
           </div>

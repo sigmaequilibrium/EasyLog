@@ -5,6 +5,7 @@ import { formatDuration, reverseGeocode, isPlaceholderAddress } from '../service
 import { predictTripTag, TripPrediction } from '../services/predictiveTaggingService';
 import { getEnabledTripReasons } from '../services/tripReasonsService';
 import { getStoredHomeWorkConfig, evaluateTripPurpose } from '../services/locationConfigService';
+import { formatDistance, roundDistance } from '../services/units';
 import { AddressChooserModal } from './AddressChooserModal';
 
 interface GpsEndModalProps {
@@ -194,7 +195,7 @@ export const GpsEndModal: React.FC<GpsEndModalProps> = ({
     setEndOdo(val);
     const numOdo = parseInt(val, 10);
     if (!isNaN(numOdo) && numOdo >= trip.start.value) {
-      setDistance((numOdo - trip.start.value).toString());
+      setDistance(roundDistance(numOdo - trip.start.value).toString());
     }
   };
 
@@ -306,7 +307,7 @@ export const GpsEndModal: React.FC<GpsEndModalProps> = ({
               <div className="bg-white p-2.5 rounded-lg border border-gray-100">
                 <div className="text-[10px] text-gray-400 uppercase font-semibold">Start</div>
                 <div className="text-base font-mono font-bold text-gray-800">
-                  {trip.start.value.toLocaleString()}
+                  {formatDistance(trip.start.value)}
                 </div>
               </div>
               <div className="bg-white p-2.5 rounded-lg border border-indigo-200 shadow-xs">

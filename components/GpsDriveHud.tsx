@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Navigation, Square, Clock, Gauge, MapPin, Sun, AlertCircle, X, User, Briefcase, Car, ShieldCheck, Bluetooth } from 'lucide-react';
 import { Trip, LocationPoint } from '../types';
 import { formatDuration } from '../services/gpsService';
+import { formatDistance } from '../services/units';
 
 interface GpsDriveHudProps {
   trip: Trip;
@@ -148,7 +149,7 @@ export const GpsDriveHud: React.FC<GpsDriveHudProps> = ({
         )}
 
         <span className="text-xs font-mono text-gray-300 bg-gray-800/80 px-2.5 py-1 rounded-lg border border-gray-700 ml-auto">
-          Start Odo: {trip.start.value.toLocaleString()} {distanceUnit}
+          Start Odo: {formatDistance(trip.start.value)} {distanceUnit}
         </span>
       </div>
 

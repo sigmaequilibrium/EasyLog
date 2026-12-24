@@ -52,7 +52,8 @@ GitHub runs all of this for every pull request and every push to `main`: [ci.yml
 | Folder or file | What it holds |
 |---|---|
 | `App.tsx`, `components/` | The app's screens |
-| `services/` | GPS, Bluetooth, addresses, calibration, backups and suggestions |
+| `services/` | The logbook, GPS, Bluetooth, addresses, calibration, backups and suggestions |
+| `services/logbook.ts` | The only code that changes the stored trips and snapshots |
 | `services/dataSharing.ts` | The list of what leaves the device |
 | `server.ts` | The web server, with address lookup and the Gemini requests |
 | `tests/unit/`, `tests/browser/` | The tests |

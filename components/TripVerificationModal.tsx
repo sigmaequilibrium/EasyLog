@@ -24,7 +24,9 @@ import {
   Loader2
 } from 'lucide-react';
 import { Trip } from '../types';
-import { reverseGeocode, isPlaceholderAddress } from '../services/gpsService';
+import { isPlaceholderAddress } from '../services/gpsService';
+import { findAddresses, withAddress } from '../services/tripLocations';
+import { formatDistance, totalDistance } from '../services/units';
 import { AddressChooserModal } from './AddressChooserModal';
 import { getStoredHomeWorkConfig, evaluateTripPurpose } from '../services/locationConfigService';
 
@@ -34,14 +36,27 @@ interface TripVerificationModalProps {
   unverifiedTrips: Trip[];
   vehicles: string[];
   distanceUnit?: 'km' | 'mi';
-  onCommitTrip: (trip: Trip) => void;
-  onCommitAll: () => void;
-  onUpdateTrip: (updatedTrip: Trip) => void;
+  onUpdateTrips: (ids: string[], update: (trip: Trip) => Trip) => boolean;
   onDeleteTrip: (tripId: string) => void;
   onViewMap?: (trip: Trip) => void;
   onOpenFullEditor?: (trip: Trip) => void;
   showNotification: (msg: string, type?: 'success' | 'error') => void;
 }
+
+interface Draft {
+  tripType: 'work' | 'personal';
+  notes: string;
+  clientName: string;
+  registrationNumber: string;
+}
+
+const withDraft = (trip: Trip, draft: Draft): Trip => ({
+  ...trip,
+  tripType: draft.tripType,
+  notes: draft.notes.trim() || undefined,
+  clientName: draft.clientName.trim() || undefined,
+  registrationNumber: draft.registrationNumber.trim() || trip.registrationNumber
+});
 
 const COMMON_PURPOSE_TAGS = [
   'Client Meeting',
@@ -59,21 +74,14 @@ export const TripVerificationModal: React.FC<TripVerificationModalProps> = ({
   unverifiedTrips,
   vehicles,
   distanceUnit = 'km',
-  onCommitTrip,
-  onCommitAll,
-  onUpdateTrip,
+  onUpdateTrips,
   onDeleteTrip,
   onViewMap,
   onOpenFullEditor,
   showNotification
 }) => {
-  // Local editable state for each trip by tripId
-  const [editedTrips, setEditedTrips] = useState<Record<string, {
-    tripType: 'work' | 'personal';
-    notes: string;
-    clientName: string;
-    registrationNumber: string;
-  }>>({});
+  // What the driver has changed on each trip, by tripId. Everything else comes from the trip itself.
+  const [editedTrips, setEditedTrips] = useState<Record<string, Partial<Draft>>>({});
 
   const [deletingTripId, setDeletingTripId] = useState<string | null>(null);
   const [relookingUpTarget, setRelookingUpTarget] = useState<string | null>(null);
@@ -83,85 +91,8 @@ export const TripVerificationModal: React.FC<TripVerificationModalProps> = ({
     targetType: 'start' | 'end';
   } | null>(null);
 
-  const handleReLookupCoord = async (trip: Trip, target: 'start' | 'end') => {
-    const key = `${trip.id}-${target}`;
-    setRelookingUpTarget(key);
-    try {
-      const lat = target === 'start'
-        ? (trip.startLocation?.latitude || trip.start?.location?.latitude)
-        : (trip.endLocation?.latitude || trip.end?.location?.latitude);
-      const lon = target === 'start'
-        ? (trip.startLocation?.longitude || trip.start?.location?.longitude)
-        : (trip.endLocation?.longitude || trip.end?.location?.longitude);
-
-      if (!lat || !lon) {
-        showNotification('No GPS coordinates attached to this trip location.', 'error');
-        return;
-      }
-
-      const resolved = await reverseGeocode(lat, lon, true);
-      if (resolved && !isPlaceholderAddress(resolved) && !resolved.includes('°')) {
-        const isStart = target === 'start';
-        const updatedStartLocation = isStart
-          ? { ...(trip.startLocation || trip.start?.location || { latitude: lat, longitude: lon }), address: resolved }
-          : trip.startLocation;
-        const updatedEndLocation = !isStart
-          ? { ...(trip.endLocation || trip.end?.location || { latitude: lat, longitude: lon }), address: resolved }
-          : trip.endLocation;
-
-        const hwConfig = getStoredHomeWorkConfig();
-        const hwEval = evaluateTripPurpose(updatedStartLocation, updatedEndLocation, hwConfig);
-        let finalType = trip.tripType || 'work';
-        let finalNotes = trip.notes || '';
-        if (hwEval.isHomeTrip && hwConfig.autoDetectHomeAsPersonal && !hwConfig.itinerantWorkerMode) {
-          finalType = 'personal';
-          if (!finalNotes || finalNotes === 'General Business') {
-            finalNotes = hwEval.reason || 'Personal: Trip to/from Home';
-          }
-          setEditedTrips(prev => ({
-            ...prev,
-            [trip.id]: {
-              ...(prev[trip.id] || { clientName: trip.clientName || '', registrationNumber: trip.registrationNumber || vehicles[0] || '' }),
-              tripType: 'personal',
-              notes: finalNotes
-            }
-          }));
-        }
-
-        const updatedTrip: Trip = {
-          ...trip,
-          tripType: finalType,
-          notes: finalNotes,
-          startLocation: updatedStartLocation,
-          endLocation: updatedEndLocation,
-          start: {
-            ...trip.start,
-            location: updatedStartLocation
-          },
-          end: trip.end ? {
-            ...trip.end,
-            location: updatedEndLocation
-          } : undefined
-        };
-
-        onUpdateTrip(updatedTrip);
-        showNotification(`Resolved ${target === 'start' ? 'start' : 'destination'} address: ${resolved}`, 'success');
-      } else {
-        showNotification('Could not resolve street address from coordinates.', 'error');
-      }
-    } catch {
-      showNotification('Re-lookup failed. Check connection.', 'error');
-    } finally {
-      setRelookingUpTarget(null);
-    }
-  };
-
-  if (!isOpen) return null;
-
-  const getTripDraft = (trip: Trip) => {
-    if (editedTrips[trip.id]) {
-      return editedTrips[trip.id];
-    }
+  /** The queue's proposal for a trip: what is saved, or personal for a trip from or to home. */
+  const suggestDraft = (trip: Trip): Draft => {
     const hwConfig = getStoredHomeWorkConfig();
     const hwEval = evaluateTripPurpose(
       trip.startLocation || trip.start?.location,
@@ -190,57 +121,63 @@ export const TripVerificationModal: React.FC<TripVerificationModalProps> = ({
     };
   };
 
-  const updateDraft = (tripId: string, field: string, value: any) => {
-    setEditedTrips(prev => {
-      const current = prev[tripId] || {
-        tripType: unverifiedTrips.find(t => t.id === tripId)?.tripType || 'work',
-        notes: unverifiedTrips.find(t => t.id === tripId)?.notes || '',
-        clientName: unverifiedTrips.find(t => t.id === tripId)?.clientName || '',
-        registrationNumber: unverifiedTrips.find(t => t.id === tripId)?.registrationNumber || vehicles[0] || ''
-      };
-      return {
-        ...prev,
-        [tripId]: {
-          ...current,
-          [field]: value
-        }
-      };
+  const getTripDraft = (trip: Trip): Draft => ({ ...suggestDraft(trip), ...editedTrips[trip.id] });
+
+  /** Saves another address. It can turn the trip into one from or to home, so the type and reason are proposed again. */
+  const saveAddress = (trip: Trip, end: 'start' | 'end', address: string, coordinates?: { latitude: number; longitude: number } | null) =>
+    onUpdateTrips([trip.id], newest => {
+      const moved = withAddress(newest, end, address, coordinates);
+      const { tripType, notes } = suggestDraft(moved);
+      return { ...moved, tripType, notes };
     });
+
+  const handleReLookupCoord = async (trip: Trip, target: 'start' | 'end') => {
+    const key = `${trip.id}-${target}`;
+    setRelookingUpTarget(key);
+    const address = (await findAddresses(trip, [target], true))?.[target];
+    setRelookingUpTarget(null);
+    if (!address) {
+      showNotification('Could not resolve street address from coordinates.', 'error');
+    } else if (saveAddress(trip, target, address)) {
+      showNotification(`Resolved ${target === 'start' ? 'start' : 'destination'} address: ${address}`, 'success');
+    }
+  };
+
+  if (!isOpen) return null;
+
+  const updateDraft = (tripId: string, field: keyof Draft, value: string) => {
+    setEditedTrips(prev => ({ ...prev, [tripId]: { ...prev[tripId], [field]: value } }));
+  };
+
+  /** Saves the cards as they are shown. */
+  const saveDrafts = (trips: Trip[], changes: Partial<Trip> = {}): boolean => {
+    const drafts = Object.fromEntries(trips.map(trip => [trip.id, getTripDraft(trip)]));
+    const isSaved = onUpdateTrips(Object.keys(drafts), trip => ({ ...withDraft(trip, drafts[trip.id]), ...changes }));
+    // The trips hold the entries now. If they stayed here, they would hide what the driver changes elsewhere later.
+    if (isSaved) setEditedTrips(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => !drafts[id])));
+    return isSaved;
+  };
+
+  const commitTrips = (trips: Trip[]) => saveDrafts(trips, { verificationStatus: 'verified' });
+
+  const handleViewMap = (trip: Trip) => {
+    // The map can change the type, client and notes too, so it has to start from what the card shows
+    if (!editedTrips[trip.id] || saveDrafts([trip])) onViewMap?.(trip);
+  };
+
+  const handleOpenFullEditor = (trip: Trip) => {
+    const edited = withDraft(trip, getTripDraft(trip));
+    if (saveDrafts([trip])) onOpenFullEditor?.(edited);
   };
 
   const handleCommitSingle = (trip: Trip) => {
-    const draft = getTripDraft(trip);
-    const updated: Trip = {
-      ...trip,
-      tripType: draft.tripType,
-      notes: draft.notes.trim() || undefined,
-      clientName: draft.clientName.trim() || undefined,
-      registrationNumber: draft.registrationNumber.trim() || trip.registrationNumber,
-      verificationStatus: 'verified'
-    };
-    onCommitTrip(updated);
-    showNotification(`Trip (${updated.distance} ${distanceUnit}) committed to logbook!`, 'success');
+    if (commitTrips([trip])) {
+      showNotification(`Trip (${formatDistance(trip.distance || 0)} ${distanceUnit}) committed to logbook!`, 'success');
+    }
   };
 
   const handleCommitAllAction = () => {
-    if (unverifiedTrips.length === 0) return;
-    
-    // Save any in-progress edits for the unverified trips
-    unverifiedTrips.forEach(trip => {
-      if (editedTrips[trip.id]) {
-        const draft = editedTrips[trip.id];
-        onUpdateTrip({
-          ...trip,
-          tripType: draft.tripType,
-          notes: draft.notes.trim() || undefined,
-          clientName: draft.clientName.trim() || undefined,
-          registrationNumber: draft.registrationNumber.trim() || trip.registrationNumber,
-          verificationStatus: 'verified'
-        });
-      }
-    });
-
-    onCommitAll();
+    if (unverifiedTrips.length === 0 || !commitTrips(unverifiedTrips)) return;
     showNotification(`All ${unverifiedTrips.length} trips verified and committed to official logbook!`, 'success');
     onClose();
   };
@@ -251,8 +188,8 @@ export const TripVerificationModal: React.FC<TripVerificationModalProps> = ({
     showNotification('Unverified trip discarded', 'success');
   };
 
-  const totalUnverifiedDist = unverifiedTrips.reduce((acc, t) => acc + (t.distance || 0), 0);
-  const workCount = unverifiedTrips.filter(t => (editedTrips[t.id]?.tripType || t.tripType || 'work') === 'work').length;
+  const totalUnverifiedDist = totalDistance(unverifiedTrips);
+  const workCount = unverifiedTrips.filter(t => getTripDraft(t).tripType === 'work').length;
   const personalCount = unverifiedTrips.length - workCount;
   const locale = typeof navigator !== 'undefined' ? navigator.language : undefined;
 
@@ -372,7 +309,7 @@ export const TripVerificationModal: React.FC<TripVerificationModalProps> = ({
                         {trip.registrationNumber || vehicles[0] || 'CAR'}
                       </span>
                       <span className="text-sm font-bold text-indigo-700 font-mono">
-                        {trip.distance} {distanceUnit}
+                        {formatDistance(trip.distance || 0)} {distanceUnit}
                       </span>
                     </div>
                   </div>
@@ -607,7 +544,7 @@ export const TripVerificationModal: React.FC<TripVerificationModalProps> = ({
                       {onViewMap && (
                         <button
                           type="button"
-                          onClick={() => onViewMap(trip)}
+                          onClick={() => handleViewMap(trip)}
                           className="px-2.5 py-1 text-gray-600 hover:text-indigo-600 hover:bg-gray-100 rounded-lg text-xs font-medium transition flex items-center space-x-1"
                           title="View route map"
                         >
@@ -619,7 +556,7 @@ export const TripVerificationModal: React.FC<TripVerificationModalProps> = ({
                       {onOpenFullEditor && (
                         <button
                           type="button"
-                          onClick={() => onOpenFullEditor(trip)}
+                          onClick={() => handleOpenFullEditor(trip)}
                           className="px-2.5 py-1 text-gray-600 hover:text-indigo-600 hover:bg-gray-100 rounded-lg text-xs font-medium transition flex items-center space-x-1"
                           title="Edit full odometer readings and timestamps"
                         >
@@ -713,64 +650,9 @@ export const TripVerificationModal: React.FC<TripVerificationModalProps> = ({
           startCoordinates={addressChooserState.trip.startLocation || addressChooserState.trip.start?.location}
           endCoordinates={addressChooserState.trip.endLocation || addressChooserState.trip.end?.location}
           allTrips={unverifiedTrips}
-          onSelectAddress={(chosenAddr, newCoords, target) => {
-            const t = addressChooserState.trip;
-            const isStart = (target || addressChooserState.targetType) === 'start';
-
-            const updatedStartLocation = isStart
-              ? {
-                  ...(t.startLocation || t.start?.location || { latitude: 0, longitude: 0 }),
-                  ...(newCoords || {}),
-                  address: chosenAddr
-                }
-              : t.startLocation;
-
-            const updatedEndLocation = !isStart
-              ? {
-                  ...(t.endLocation || t.end?.location || { latitude: 0, longitude: 0 }),
-                  ...(newCoords || {}),
-                  address: chosenAddr
-                }
-              : t.endLocation;
-
-            const hwConfig = getStoredHomeWorkConfig();
-            const hwEval = evaluateTripPurpose(updatedStartLocation, updatedEndLocation, hwConfig);
-            let finalType = t.tripType || 'work';
-            let finalNotes = t.notes || '';
-            if (hwEval.isHomeTrip && hwConfig.autoDetectHomeAsPersonal && !hwConfig.itinerantWorkerMode) {
-              finalType = 'personal';
-              if (!finalNotes || finalNotes === 'General Business') {
-                finalNotes = hwEval.reason || 'Personal: Trip to/from Home';
-              }
-              setEditedTrips(prev => ({
-                ...prev,
-                [t.id]: {
-                  ...(prev[t.id] || { clientName: t.clientName || '', registrationNumber: t.registrationNumber || vehicles[0] || '' }),
-                  tripType: 'personal',
-                  notes: finalNotes
-                }
-              }));
-            }
-
-            const updatedTrip: Trip = {
-              ...t,
-              tripType: finalType,
-              notes: finalNotes,
-              startLocation: updatedStartLocation,
-              endLocation: updatedEndLocation,
-              start: {
-                ...t.start,
-                location: updatedStartLocation
-              },
-              end: t.end ? {
-                ...t.end,
-                location: updatedEndLocation
-              } : undefined
-            };
-
-            onUpdateTrip(updatedTrip);
-            showNotification(`Updated ${isStart ? 'start' : 'destination'} address!`, 'success');
-          }}
+          onSelectAddress={(chosenAddr, newCoords, target) =>
+            saveAddress(addressChooserState.trip, target || addressChooserState.targetType, chosenAddr, newCoords)
+          }
           showNotification={showNotification}
         />
       )}

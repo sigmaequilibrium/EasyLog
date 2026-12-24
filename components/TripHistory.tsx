@@ -26,11 +26,17 @@ import {
   Check,
   AlertCircle
 } from 'lucide-react';
-import { reverseGeocode, isPlaceholderAddress } from '../services/gpsService';
+import { isPlaceholderAddress } from '../services/gpsService';
+import { fillMissingAddresses, findAddresses, findMissingAddresses, isMissingAddress, withAddress, withAddresses } from '../services/tripLocations';
+import { isCalibrationRecord } from '../services/odometerCalibrationService';
+import { isInPeriod } from '../services/dates';
+import { formatDistance, totalDistance } from '../services/units';
 import { AddressChooserModal } from './AddressChooserModal';
 
 interface TripHistoryProps {
   trips: Trip[];
+  /** True while the list only shows the sample trips for a new driver */
+  isSample?: boolean;
   activeTrip?: Trip | null;
   onExport: () => void;
   onEdit: (trip: Trip) => void;
@@ -48,12 +54,13 @@ interface TripHistoryProps {
   onViewMap?: (trip: Trip) => void;
   onViewAllMap?: () => void;
   onOpenVerificationQueue?: () => void;
-  onUpdateTrip?: (updatedTrip: Trip) => void;
+  onUpdateTrips?: (ids: string[], update: (trip: Trip) => Trip, isAutomatic?: boolean) => boolean;
   showNotification?: (msg: string, type?: 'success' | 'error') => void;
 }
 
 export const TripHistory: React.FC<TripHistoryProps> = ({ 
   trips, 
+  isSample = false,
   activeTrip,
   onExport, 
   onEdit, 
@@ -71,7 +78,7 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
   onViewMap,
   onViewAllMap,
   onOpenVerificationQueue,
-  onUpdateTrip,
+  onUpdateTrips,
   showNotification
 }) => {
   
@@ -87,76 +94,20 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
 
   // Trips that have GPS coordinates but are missing resolved street addresses
   const tripsNeedingAddressLookup = useMemo(() => {
-    return trips.filter(t => {
-      const sLat = t.startLocation?.latitude || t.start?.location?.latitude;
-      const sLon = t.startLocation?.longitude || t.start?.location?.longitude;
-      const sAddr = t.startLocation?.address || t.start?.location?.address || '';
-
-      const eLat = t.endLocation?.latitude || t.end?.location?.latitude;
-      const eLon = t.endLocation?.longitude || t.end?.location?.longitude;
-      const eAddr = t.endLocation?.address || t.end?.location?.address || '';
-
-      const sNeeds = !!(sLat && sLon && (sLat !== 0 || sLon !== 0) && (!sAddr || isPlaceholderAddress(sAddr)));
-      const eNeeds = !!(eLat && eLon && (eLat !== 0 || eLon !== 0) && (!eAddr || isPlaceholderAddress(eAddr)));
-      return sNeeds || eNeeds;
-    });
+    return trips.filter(t => isMissingAddress(t, 'start') || isMissingAddress(t, 'end'));
   }, [trips]);
 
   const handleBulkReLookup = async () => {
-    if (!onUpdateTrip || tripsNeedingAddressLookup.length === 0) return;
+    if (!onUpdateTrips || tripsNeedingAddressLookup.length === 0) return;
     setRelookingUpAll(true);
     let resolvedCount = 0;
 
     for (let i = 0; i < tripsNeedingAddressLookup.length; i++) {
-      const t = tripsNeedingAddressLookup[i];
+      const trip = tripsNeedingAddressLookup[i];
       setRelookupProgress({ current: i + 1, total: tripsNeedingAddressLookup.length });
 
-      let updated = false;
-      let newStartLocation = t.startLocation || t.start?.location;
-      let newEndLocation = t.endLocation || t.end?.location;
-
-      const sLat = t.startLocation?.latitude || t.start?.location?.latitude;
-      const sLon = t.startLocation?.longitude || t.start?.location?.longitude;
-      const sAddr = t.startLocation?.address || t.start?.location?.address || '';
-      if (sLat && sLon && (sLat !== 0 || sLon !== 0) && (!sAddr || isPlaceholderAddress(sAddr))) {
-        try {
-          const resolved = await reverseGeocode(sLat, sLon, true);
-          if (resolved && !isPlaceholderAddress(resolved) && !resolved.includes('°')) {
-            newStartLocation = { ...(newStartLocation || { latitude: sLat, longitude: sLon }), address: resolved };
-            updated = true;
-          }
-        } catch {}
-      }
-
-      const eLat = t.endLocation?.latitude || t.end?.location?.latitude;
-      const eLon = t.endLocation?.longitude || t.end?.location?.longitude;
-      const eAddr = t.endLocation?.address || t.end?.location?.address || '';
-      if (eLat && eLon && (eLat !== 0 || eLon !== 0) && (!eAddr || isPlaceholderAddress(eAddr))) {
-        try {
-          const resolved = await reverseGeocode(eLat, eLon, true);
-          if (resolved && !isPlaceholderAddress(resolved) && !resolved.includes('°')) {
-            newEndLocation = { ...(newEndLocation || { latitude: eLat, longitude: eLon }), address: resolved };
-            updated = true;
-          }
-        } catch {}
-      }
-
-      if (updated) {
-        resolvedCount++;
-        onUpdateTrip({
-          ...t,
-          startLocation: newStartLocation,
-          endLocation: newEndLocation,
-          start: {
-            ...t.start,
-            location: newStartLocation
-          },
-          end: t.end ? {
-            ...t.end,
-            location: newEndLocation
-          } : undefined
-        });
-      }
+      const found = await findMissingAddresses(trip, true);
+      if (found && onUpdateTrips([trip.id], newest => fillMissingAddresses(newest, found), true)) resolvedCount++;
     }
 
     setRelookingUpAll(false);
@@ -165,58 +116,21 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
   };
 
   const handleSingleTripReLookup = async (trip: Trip, target: 'start' | 'end' | 'both' = 'both') => {
-    if (!onUpdateTrip) return;
+    if (!onUpdateTrips) return;
     setRelookingUpTripId(trip.id);
-    try {
-      let updated = false;
-      let newStartLocation = trip.startLocation || trip.start?.location;
-      let newEndLocation = trip.endLocation || trip.end?.location;
-
-      const sLat = trip.startLocation?.latitude || trip.start?.location?.latitude;
-      const sLon = trip.startLocation?.longitude || trip.start?.location?.longitude;
-      const sAddr = trip.startLocation?.address || trip.start?.location?.address || '';
-      if ((target === 'start' || target === 'both') && sLat && sLon && (sLat !== 0 || sLon !== 0)) {
-        const resolved = await reverseGeocode(sLat, sLon, true);
-        if (resolved && !isPlaceholderAddress(resolved) && !resolved.includes('°')) {
-          newStartLocation = { ...(newStartLocation || { latitude: sLat, longitude: sLon }), address: resolved };
-          updated = true;
-        }
-      }
-
-      const eLat = trip.endLocation?.latitude || trip.end?.location?.latitude;
-      const eLon = trip.endLocation?.longitude || trip.end?.location?.longitude;
-      const eAddr = trip.endLocation?.address || trip.end?.location?.address || '';
-      if ((target === 'end' || target === 'both') && eLat && eLon && (eLat !== 0 || eLon !== 0)) {
-        const resolved = await reverseGeocode(eLat, eLon, true);
-        if (resolved && !isPlaceholderAddress(resolved) && !resolved.includes('°')) {
-          newEndLocation = { ...(newEndLocation || { latitude: eLat, longitude: eLon }), address: resolved };
-          updated = true;
-        }
-      }
-
-      if (updated) {
-        onUpdateTrip({
-          ...trip,
-          startLocation: newStartLocation,
-          endLocation: newEndLocation,
-          start: {
-            ...trip.start,
-            location: newStartLocation
-          },
-          end: trip.end ? {
-            ...trip.end,
-            location: newEndLocation
-          } : undefined
-        });
-        showNotification?.('Re-looked up and updated address from GPS coordinates!', 'success');
-      } else {
-        showNotification?.('No street address could be resolved for these coordinates.', 'error');
-      }
-    } catch (e) {
-      showNotification?.('Re-lookup failed. Check internet connection.', 'error');
-    } finally {
-      setRelookingUpTripId(null);
+    const found = await findAddresses(trip, target === 'both' ? ['start', 'end'] : [target], true);
+    setRelookingUpTripId(null);
+    if (!found) {
+      showNotification?.('No street address could be resolved for these coordinates.', 'error');
+    } else if (onUpdateTrips([trip.id], newest => withAddresses(newest, found))) {
+      showNotification?.('Re-looked up and updated address from GPS coordinates!', 'success');
     }
+  };
+
+  const openAddressChooser = (trip: Trip, targetType: 'start' | 'end') => {
+    // A sample cannot be changed. The edit handler says so.
+    if (isSample) onEdit(trip);
+    else if (onUpdateTrips) setAddressChooserState({ isOpen: true, trip, targetType });
   };
 
   // Combine configured vehicles with those found in history
@@ -236,30 +150,9 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
        if (filterRego && trip.registrationNumber !== filterRego) return false;
 
        // Filter by Date Range
-       if (!startDate && !endDate) return true;
-       const tripDate = new Date(trip.start.timestamp);
-       if (startDate) {
-         const start = new Date(startDate);
-         start.setHours(0, 0, 0, 0);
-         if (tripDate < start) return false;
-       }
-       if (endDate) {
-         const end = new Date(endDate);
-         end.setHours(23, 59, 59, 999);
-         if (tripDate > end) return false;
-       }
-       return true;
+       return isInPeriod(trip.start.timestamp, startDate, endDate);
     });
   }, [trips, filterRego, startDate, endDate]);
-
-  // Robust helper to identify any odometer calibration or baseline record
-  const isCalibrationRecord = (t: Trip) => !!t.isCalibration || 
-    t.clientName?.toLowerCase().includes('calibration') || 
-    t.clientName?.toLowerCase().includes('odometer baseline') ||
-    t.notes?.toLowerCase().includes('initial odometer baseline') ||
-    t.notes?.toLowerCase().includes('calibration baseline') ||
-    t.notes?.toLowerCase().includes('cluster alignment') ||
-    t.notes?.toLowerCase().includes('baseline calibration');
 
   // Calculate ATO Stats based on Date Range
   const stats = useMemo(() => {
@@ -267,21 +160,15 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
     const actualDrivingTrips = dateRangeTrips.filter(t => !isCalibrationRecord(t));
     const calibrationTrips = dateRangeTrips.filter(t => isCalibrationRecord(t));
 
-    const totalDist = actualDrivingTrips.reduce((acc, t) => acc + (t.distance || 0), 0);
-    const workDist = actualDrivingTrips
-      .filter(t => (t.tripType || 'work') === 'work')
-      .reduce((acc, t) => acc + (t.distance || 0), 0);
-    const personalDist = actualDrivingTrips
-      .filter(t => (t.tripType || 'work') === 'personal')
-      .reduce((acc, t) => acc + (t.distance || 0), 0);
+    const totalDist = totalDistance(actualDrivingTrips);
+    const workDist = totalDistance(actualDrivingTrips.filter(t => (t.tripType || 'work') === 'work'));
+    const personalDist = totalDistance(actualDrivingTrips.filter(t => (t.tripType || 'work') === 'personal'));
     
     const businessPercent = totalDist > 0 ? (workDist / totalDist) * 100 : 0;
     const totalTrips = actualDrivingTrips.length;
     const calibrationCount = calibrationTrips.length;
     const pendingCount = actualDrivingTrips.filter(t => t.verificationStatus === 'pending').length;
-    const pendingDist = actualDrivingTrips
-      .filter(t => t.verificationStatus === 'pending')
-      .reduce((acc, t) => acc + (t.distance || 0), 0);
+    const pendingDist = totalDistance(actualDrivingTrips.filter(t => t.verificationStatus === 'pending'));
     const gpsCount = actualDrivingTrips.filter(t => t.trackingMode === 'gps' || t.triggerSource === 'bluetooth').length;
     const totalGpsInHistory = trips.filter(t => !isCalibrationRecord(t) && (t.trackingMode === 'gps' || t.triggerSource === 'bluetooth')).length;
     const tripsInOtherVehicles = filterRego ? trips.filter(t => !isCalibrationRecord(t) && t.registrationNumber && t.registrationNumber !== filterRego).length : 0;
@@ -386,7 +273,7 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
           <div className="flex items-center gap-2">
             <h3 className="text-lg font-semibold text-gray-800">Trip History</h3>
             <span className="text-xs font-bold text-gray-500 bg-gray-100 px-2 py-0.5 rounded-full">
-              {displayTrips.length} {displayTrips.length === 1 ? 'trip' : 'trips'}
+              {displayTrips.length} {isSample ? 'samples' : displayTrips.length === 1 ? 'trip' : 'trips'}
             </span>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -416,7 +303,7 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
                 Map View
               </button>
             )}
-            {tripsNeedingAddressLookup.length > 0 && onUpdateTrip && (
+            {tripsNeedingAddressLookup.length > 0 && onUpdateTrips && (
               <button
                 type="button"
                 onClick={handleBulkReLookup}
@@ -446,7 +333,7 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
             </button>
             <button 
               onClick={onExport}
-              disabled={displayTrips.length === 0}
+              disabled={displayTrips.length === 0 || isSample}
               className="flex items-center text-sm text-indigo-600 hover:text-indigo-800 font-medium transition-colors bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 disabled:cursor-not-allowed px-3 py-1.5 rounded-lg"
             >
               <Download size={14} className="mr-1.5" />
@@ -461,7 +348,7 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
               <div className="flex items-center justify-between mb-3 border-b border-gray-700 pb-2">
                  <div className="flex items-center text-sm font-semibold text-gray-300">
                     <Calculator size={16} className="mr-2 text-green-400" />
-                    Logbook Summary
+                    {isSample ? 'Sample Summary' : 'Logbook Summary'}
                  </div>
                  <div className="flex items-center space-x-2">
                     {stats.pendingCount > 0 && onOpenVerificationQueue && (
@@ -822,6 +709,15 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
             <div className="flex flex-wrap justify-between items-start gap-x-2 gap-y-1 mb-3">
               <div className="contents">
                 <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+                   {isSample && (
+                     <span
+                       className="text-[10px] font-bold text-gray-700 bg-gray-200 px-2 py-0.5 rounded-full border border-gray-300"
+                       title="Not part of your logbook. It goes away with your first car or trip."
+                     >
+                       Sample
+                     </span>
+                   )}
+
                    {/* Verification Status Badge */}
                    {isPending && (
                      <button
@@ -923,9 +819,7 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (onUpdateTrip) {
-                              setAddressChooserState({ isOpen: true, trip, targetType: 'start' });
-                            }
+                            openAddressChooser(trip, 'start');
                           }}
                           className={`flex items-center text-left px-2 py-0.5 rounded-md border transition max-w-[220px] truncate ${
                             sIsPlaceholder
@@ -945,9 +839,7 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (onUpdateTrip) {
-                              setAddressChooserState({ isOpen: true, trip, targetType: 'end' });
-                            }
+                            openAddressChooser(trip, 'end');
                           }}
                           className={`flex items-center text-left px-2 py-0.5 rounded-md border transition max-w-[220px] truncate ${
                             eIsPlaceholder
@@ -977,7 +869,7 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
                       </div>
 
                       {/* Prominent Missing Address / Coordinates Only Banner */}
-                      {onUpdateTrip && (sIsPlaceholder || eIsPlaceholder) && (
+                      {onUpdateTrips && (sIsPlaceholder || eIsPlaceholder) && (
                         <div className="bg-amber-50/80 border border-amber-200/90 rounded-xl p-2.5 text-xs space-y-1.5 animate-fade-in shadow-2xs">
                           <div className="flex items-center justify-between">
                             <span className="font-bold text-amber-950 flex items-center text-[10.5px]">
@@ -1104,13 +996,13 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
                       </span>
                       <span className="text-[10.5px] text-gray-500 font-medium mt-0.5">
                         {trip.calibrationDrift !== undefined && trip.calibrationDrift !== 0
-                          ? `Drift: ${trip.calibrationDrift > 0 ? '+' : ''}${trip.calibrationDrift} ${distanceUnit}`
+                          ? `Drift: ${trip.calibrationDrift > 0 ? '+' : ''}${formatDistance(trip.calibrationDrift)} ${distanceUnit}`
                           : '0 travel distance (Baseline)'}
                       </span>
                     </div>
                   ) : (
                     <div className="text-xl font-bold text-indigo-600">
-                      {trip.distance?.toLocaleString()} <span className="text-sm font-normal text-gray-500">{distanceUnit}</span>
+                      {trip.distance !== undefined && formatDistance(trip.distance)} <span className="text-sm font-normal text-gray-500">{distanceUnit}</span>
                     </div>
                   )}
                   {/* On verified trips the buttons wait for the mouse, but a touch screen has none, so there they always show */}
@@ -1150,7 +1042,7 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
             <div className="grid grid-cols-2 gap-4 text-sm">
               <div className="space-y-1">
                 <div className="text-gray-400 text-xs uppercase tracking-wider font-semibold">Start</div>
-                <div className="font-medium text-gray-800">{trip.start.value.toLocaleString()}</div>
+                <div className="font-medium text-gray-800">{formatDistance(trip.start.value)}</div>
                 <div className="text-xs text-gray-400">
                   {new Date(trip.start.timestamp).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}
                 </div>
@@ -1158,7 +1050,7 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
               
               <div className="space-y-1 text-right border-l pl-4 border-gray-100">
                 <div className="text-gray-400 text-xs uppercase tracking-wider font-semibold">Finish</div>
-                <div className="font-medium text-gray-800">{trip.end?.value.toLocaleString() || '-'}</div>
+                <div className="font-medium text-gray-800">{trip.end ? formatDistance(trip.end.value) : '-'}</div>
                  <div className="text-xs text-gray-400">
                   {trip.end ? new Date(trip.end.timestamp).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) : '-'}
                 </div>
@@ -1198,42 +1090,11 @@ export const TripHistory: React.FC<TripHistoryProps> = ({
           startCoordinates={addressChooserState.trip.startLocation || addressChooserState.trip.start?.location}
           endCoordinates={addressChooserState.trip.endLocation || addressChooserState.trip.end?.location}
           allTrips={trips}
-          onSelectAddress={(chosenAddr, newCoords, target) => {
-            if (!onUpdateTrip) return;
-            const t = addressChooserState.trip;
-            const isStart = (target || addressChooserState.targetType) === 'start';
-
-            const updatedStartLocation = isStart
-              ? {
-                  ...(t.startLocation || t.start?.location || { latitude: 0, longitude: 0 }),
-                  ...(newCoords || {}),
-                  address: chosenAddr
-                }
-              : t.startLocation;
-
-            const updatedEndLocation = !isStart
-              ? {
-                  ...(t.endLocation || t.end?.location || { latitude: 0, longitude: 0 }),
-                  ...(newCoords || {}),
-                  address: chosenAddr
-                }
-              : t.endLocation;
-
-            onUpdateTrip({
-              ...t,
-              startLocation: updatedStartLocation,
-              endLocation: updatedEndLocation,
-              start: {
-                ...t.start,
-                location: updatedStartLocation
-              },
-              end: t.end ? {
-                ...t.end,
-                location: updatedEndLocation
-              } : undefined
-            });
-            showNotification?.(`Address updated for trip!`, 'success');
-          }}
+          onSelectAddress={(chosenAddr, newCoords, target) =>
+            onUpdateTrips?.([addressChooserState.trip.id], newest =>
+              withAddress(newest, target || addressChooserState.targetType, chosenAddr, newCoords)
+            )
+          }
           showNotification={showNotification}
         />
       )}

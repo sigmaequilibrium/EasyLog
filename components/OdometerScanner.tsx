@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { extractOdometerReading } from '../services/geminiService';
 import { parseOdometer } from '../services/odometerReading';
+import { formatDistance } from '../services/units';
 import { Trip } from '../types';
 import {
   requestCameraPermission,
@@ -560,7 +561,7 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
 
     if (mode === 'end' && initialData) {
       if (finalValue < initialData.start.value) {
-        setError(`Value cannot be less than start (${initialData.start.value.toLocaleString()} ${distanceUnit})`);
+        setError(`Value cannot be less than start (${formatDistance(initialData.start.value)} ${distanceUnit})`);
         return;
       }
     }
@@ -924,7 +925,7 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
                     <div>
                       <span className="text-[10px] text-indigo-400 block">Start Odometer</span>
                       <span className="font-mono font-bold text-indigo-950">
-                        {initialData.start.value.toLocaleString()} {distanceUnit}
+                        {formatDistance(initialData.start.value)} {distanceUnit}
                       </span>
                     </div>
                   </div>

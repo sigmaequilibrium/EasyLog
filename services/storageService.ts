@@ -1,4 +1,4 @@
-import { Trip, Backup } from '../types';
+import { Backup } from '../types';
 
 const DB_NAME = 'EasyLogDB';
 const LEGACY_DB_NAME = 'SnapLogDB';
@@ -161,7 +161,7 @@ const verifyPermission = async (handle: any, readWrite = false, isAuto = false):
   }
 };
 
-export const saveSnapshotToFolder = async (data: Trip[], isAuto = false): Promise<{success: boolean, path?: string, error?: 'permission' | 'unknown'}> => {
+export const saveSnapshotToFolder = async (content: string, isAuto = false): Promise<{success: boolean, path?: string, error?: 'permission' | 'unknown'}> => {
   try {
     const rootHandle = await getStoredHandle();
     if (!rootHandle) return { success: false, error: 'unknown' };
@@ -184,7 +184,7 @@ export const saveSnapshotToFolder = async (data: Trip[], isAuto = false): Promis
     const fileHandle = await appDir.getFileHandle(filename, { create: true });
     // @ts-ignore
     const writable = await fileHandle.createWritable();
-    await writable.write(JSON.stringify(data, null, 2));
+    await writable.write(content);
     await writable.close();
 
     // Cleanup old backups (Keep last 50)
@@ -252,7 +252,6 @@ export const listExternalBackups = async (): Promise<Backup[]> => {
         backups.push({
           id: name,
           timestamp: new Date(file.lastModified).toISOString(),
-          tripCount: 0, // Unknown without reading
           sizeBytes: file.size,
           data: [] // Empty until restored
         });
@@ -268,7 +267,8 @@ export const listExternalBackups = async (): Promise<Backup[]> => {
   }
 };
 
-export const loadBackupFile = async (filename: string): Promise<Trip[] | null> => {
+/** The text of a file in the backup folder, or null when it cannot be read. */
+export const loadBackupFile = async (filename: string): Promise<string | null> => {
   try {
     const rootHandle = await getStoredHandle();
     if (!rootHandle) return null;
@@ -278,8 +278,7 @@ export const loadBackupFile = async (filename: string): Promise<Trip[] | null> =
     // @ts-ignore
     const fileHandle = await appDir.getFileHandle(filename);
     const file = await fileHandle.getFile();
-    const text = await file.text();
-    return JSON.parse(text);
+    return await file.text();
   } catch (err) {
     console.error("Failed to read file", err);
     return null;

@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, test, trip } from './app';
+import { dialog, expect, runningTrip, summary, test, trip } from './app';
 
 const penrith = trip('t1', {
   distance: 52,
@@ -50,4 +50,19 @@ test('the map opens in front of the verification queue', async ({ page, open }) 
   await page.getByRole('button', { name: 'Done' }).click();
   await expect(page.getByText('Trip Route Map')).toBeHidden();
   await expect(page.getByText('Trip Verification Queue')).toBeVisible();
+});
+
+test('a change on the map of a running trip changes that trip, and logs none', async ({ page, open }) => {
+  const app = await open({ storage: { easylog_active_trip: runningTrip('a1', { distance: 12.345678901 }) } });
+  await page.getByRole('button', { name: 'Map', exact: true }).click();
+  await expect(dialog(page).getByText('12.3 km').first()).toBeVisible();
+  await dialog(page).getByRole('button', { name: 'Personal', exact: true }).last().click();
+  await expect.poll(async () => (await app.stored('easylog_active_trip')).tripType).toBe('personal');
+  expect(await app.stored('easylog_trips')).toEqual([trip('t1')]);
+
+  await page.getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('button', { name: /End Trip & Save/ }).click();
+  await page.getByRole('button', { name: 'Save to Logbook' }).click();
+  await expect(summary(page, 'Trips')).toHaveText('2');
+  await expect(summary(page, 'Total Km')).toHaveText('22.3');
 });

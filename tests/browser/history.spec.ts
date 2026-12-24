@@ -1,5 +1,4 @@
-import { readFile } from 'node:fs/promises';
-import { cutOff, expect, test, trip } from './app';
+import { cutOff, dialog, downloadFrom, expect, summary, test, trip } from './app';
 
 const pending = trip('p1', {
   verificationStatus: 'pending',
@@ -50,8 +49,76 @@ test.describe('on a computer', () => {
 
 test('the CSV file tells Excel that it is UTF-8', async ({ page, open }) => {
   await open({ trips: [trip('t1', { clientName: 'Café Zoë' })] });
-  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export CSV' }).click()]);
-  const file = await readFile(await download.path());
-  expect(file.subarray(0, 3).toString('hex')).toBe('efbbbf');
-  expect(file.toString('utf8')).toContain('Café Zoë');
+  const { text } = await downloadFrom(page, page.getByRole('button', { name: 'Export CSV' }));
+  expect(text.charCodeAt(0)).toBe(0xfeff);
+  expect(text).toContain('Café Zoë');
+});
+
+test('after midnight the new day counts without a reload', async ({ page, open }) => {
+  await open();
+  await page.clock.setFixedTime('2026-12-25T00:20:00+11:00');
+  await page.clock.fastForward('01:00');
+  await page.getByRole('button', { name: 'Add Trip' }).click();
+  const readings = dialog(page).locator('input[type="number"]');
+  await readings.nth(0).fill('45210');
+  await readings.nth(1).fill('45215');
+  await page.getByRole('button', { name: 'Save Trip' }).click();
+
+  await expect(summary(page, 'Total Km')).toHaveText('15');
+  const file = await downloadFrom(page, page.getByRole('button', { name: 'Export CSV' }));
+  expect(file.name).toBe('easylog_logbook_2026-12-25.csv');
+  expect(file.text).toContain('"Total Travelled Km: 15.0"');
+});
+
+test('a date that the driver has picked stays after midnight', async ({ page, open }) => {
+  await open();
+  const [from, to] = await page.locator('input[type="date"]').all();
+  await expect(from).toHaveValue('2026-07-01');
+  await expect(to).toHaveValue('2026-12-24');
+  await from.fill('2026-12-01');
+  await page.clock.setFixedTime('2026-12-25T00:20:00+11:00');
+  await page.clock.fastForward('01:00');
+  await expect(to).toHaveValue('2026-12-25');
+  await expect(from).toHaveValue('2026-12-01');
+});
+
+test('looking up all missing addresses saves every one of them', async ({ page, open }) => {
+  const places = [1, 2, 3].map((n) => ({ latitude: -33.7 - n / 100, longitude: 151.1, address: `${-33.7 - n / 100}°, 151.1000°` }));
+  const app = await open({
+    trips: places.map((endLocation, i) => trip(`t${i + 1}`, { endLocation })),
+    answer: (url) => {
+      const latitude = url.host === 'geocode.arcgis.com' && Number(url.searchParams.get('location')!.split(',')[1]);
+      return latitude ? { address: { Address: `${Math.round((-33.7 - latitude) * 100)} Pacific Hwy`, Neighborhood: 'Hornsby', RegionAbbr: 'NSW' } } : undefined;
+    }
+  });
+  await page.getByRole('button', { name: 'Re-lookup Coordinates (3)' }).click();
+  await expect(page.getByText('Resolved addresses for 3 trips')).toBeVisible();
+  const addresses = (await app.stored('easylog_trips')).map((item: any) => item.endLocation.address);
+  expect(addresses).toEqual([1, 2, 3].map((n) => expect.stringContaining(`${n} Pacific Hwy`)));
+});
+
+test('a drive for a client called "A1 Calibration" counts', async ({ page, open }) => {
+  await open({ trips: [trip('t2', { clientName: 'A1 Calibration Pty Ltd', distance: 42 }), trip('t1', { tripType: 'personal' })] });
+  await expect(summary(page, 'Total Km')).toHaveText('52');
+  await expect(summary(page, 'Work Km')).toHaveText('42');
+  await expect(page.getByText('ATO Calibration Sync')).toHaveCount(0);
+});
+
+test('sample trips are marked, and go away with the first trip of the driver', async ({ page, open }) => {
+  const app = await open({ storage: { easylog_trips: undefined, easylog_vehicles: undefined, easylog_car_setup_completed: undefined } });
+  await expect(page.getByText('Sample', { exact: true })).toHaveCount(2);
+  await expect(page.getByText('Sample Summary')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Export CSV' })).toBeDisabled();
+  await page.getByTitle('Edit Trip').first().click();
+  await expect(page.getByText('This is a sample.')).toBeVisible();
+  expect(await app.stored('easylog_trips')).toBeNull();
+
+  await page.getByRole('button', { name: 'Add Trip' }).click();
+  const readings = dialog(page).locator('input[type="number"]');
+  await readings.nth(0).fill('45210');
+  await readings.nth(1).fill('45215');
+  await page.getByRole('button', { name: 'Save Trip' }).click();
+  await expect(page.getByText('Sample', { exact: true })).toHaveCount(0);
+  await expect(summary(page, 'Total Km')).toHaveText('5');
+  expect(await app.stored('easylog_trips')).toHaveLength(1);
 });

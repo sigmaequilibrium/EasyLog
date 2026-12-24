@@ -26,12 +26,17 @@ import { predictTripTag, fillEmptyFields, TripPrediction } from '../services/pre
 import { getEnabledTripReasons } from '../services/tripReasonsService';
 import { reverseGeocode, isPlaceholderAddress } from '../services/gpsService';
 import { getStoredHomeWorkConfig } from '../services/locationConfigService';
+import { locationOf, TripEnd, withAddress } from '../services/tripLocations';
+import { parseOdometer } from '../services/odometerReading';
+import { isPhotoReference, readPhoto } from '../services/photoStore';
+import { roundDistance } from '../services/units';
 import { AddressChooserModal } from './AddressChooserModal';
 
 interface TripEditorProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (trip: Trip) => void;
+  /** Returns false when the trip could not be saved. Then the form stays open. */
+  onSave: (trip: Trip) => boolean;
   onDelete: (tripId: string) => void;
   initialTrip: Trip | null;
   vehicles?: string[];
@@ -77,6 +82,31 @@ const compressImage = (file: File): Promise<string> => {
     });
 };
 
+/** The photo behind what a trip holds. A stored photo is read first, so it shows a moment later. */
+const usePhoto = (url?: string): string | undefined => {
+  const [stored, setStored] = useState<{ url: string; photo?: string }>();
+  useEffect(() => {
+    if (!url || !isPhotoReference(url)) return;
+    let isCancelled = false;
+    readPhoto(url)
+      .then(photo => {
+        if (!isCancelled) setStored({ url, photo });
+      })
+      .catch(e => console.warn('Could not read the photo', e));
+    return () => {
+      isCancelled = true;
+    };
+  }, [url]);
+  if (!isPhotoReference(url)) return url;
+  return stored?.url === url ? stored?.photo : undefined;
+};
+
+const showOdometer = (value: number): string => String(roundDistance(value));
+
+// A field that still shows the saved value keeps it exactly: the odometer with its decimals, the time with its seconds.
+const odometerFrom = (text: string, saved?: number): number =>
+  saved !== undefined && text === showOdometer(saved) ? saved : parseOdometer(text);
+
 export const TripEditor: React.FC<TripEditorProps> = ({
   isOpen,
   onClose,
@@ -115,6 +145,9 @@ export const TripEditor: React.FC<TripEditorProps> = ({
   const [appliedPrediction, setAppliedPrediction] = useState<boolean>(false);
   const [quickReasons, setQuickReasons] = useState(() => getEnabledTripReasons());
 
+  const startPhoto = usePhoto(startImage);
+  const endPhoto = usePhoto(endImage);
+
   // File Input Refs
   const startFileRef = useRef<HTMLInputElement>(null);
   const endFileRef = useRef<HTMLInputElement>(null);
@@ -131,11 +164,11 @@ export const TripEditor: React.FC<TripEditorProps> = ({
       setQuickReasons(getEnabledTripReasons());
       if (initialTrip) {
         setClientName(initialTrip.clientName || '');
-        setStartOdo(initialTrip.start.value.toString());
+        setStartOdo(showOdometer(initialTrip.start.value));
         setStartDate(formatDateForInput(initialTrip.start.timestamp));
         setStartImage(initialTrip.start.imageUrl);
         
-        setEndOdo(initialTrip.end?.value.toString() || '');
+        setEndOdo(initialTrip.end ? showOdometer(initialTrip.end.value) : '');
         setEndDate(initialTrip.end ? formatDateForInput(initialTrip.end.timestamp) : formatDateForInput(new Date().toISOString()));
         setEndImage(initialTrip.end?.imageUrl);
 
@@ -212,19 +245,36 @@ export const TripEditor: React.FC<TripEditorProps> = ({
     }
   };
 
+  /** The recorded distance is more exact than the readings. It only changes when the readings are further apart or closer than before. */
+  const distanceFrom = (startVal: number, endVal: number): number => {
+    const difference = roundDistance(endVal - startVal);
+    const saved = initialTrip?.end && roundDistance(initialTrip.end.value - initialTrip.start.value);
+    return difference === saved ? initialTrip?.distance ?? difference : difference;
+  };
+
+  const timeFrom = (text: string, saved?: string): string => {
+    if (saved && (!text || text === formatDateForInput(saved))) return saved;
+    return (text ? new Date(text) : new Date()).toISOString();
+  };
+
+  /** Takes over the address and the coordinates that the form shows, if they are not the saved ones. */
+  const withEditedPlace = (trip: Trip, end: TripEnd, address: string, coords: { latitude: number; longitude: number } | null): Trip => {
+    const saved = initialTrip && locationOf(initialTrip, end);
+    const isSame = address === (saved?.address || '') && (!coords || (coords.latitude === saved?.latitude && coords.longitude === saved.longitude));
+    return isSame || !address.trim() ? trip : withAddress(trip, end, address.trim(), coords);
+  };
+
   const handlePredictTags = async () => {
     setIsPredicting(true);
     setAppliedPrediction(false);
     try {
-      const sVal = parseInt(startOdo, 10);
-      const eVal = endOdo ? parseInt(endOdo, 10) : undefined;
-      const dist = (eVal && sVal && eVal >= sVal) ? (eVal - sVal) : (initialTrip?.distance || 0);
+      const dist = distanceFrom(odometerFrom(startOdo, initialTrip?.start.value), odometerFrom(endOdo, initialTrip?.end?.value));
 
       const pred = await predictTripTag(
         {
           startAddress: initialTrip?.startLocation?.address,
           endAddress: initialTrip?.endLocation?.address,
-          distance: dist,
+          distance: dist > 0 ? dist : (initialTrip?.distance || 0),
           startTime: startDate ? new Date(startDate).toISOString() : new Date().toISOString(),
           vehicle: registrationNumber,
           notes: notes
@@ -277,11 +327,16 @@ export const TripEditor: React.FC<TripEditorProps> = ({
 
   const handleSave = () => {
     setError(null);
-    const startVal = parseInt(startOdo);
-    const endVal = endOdo ? parseInt(endOdo) : undefined;
+    const startVal = odometerFrom(startOdo, initialTrip?.start.value);
+    const endVal = endOdo ? odometerFrom(endOdo, initialTrip?.end?.value) : undefined;
     
     if (isNaN(startVal)) {
       setError("Start odometer value is required.");
+      return;
+    }
+
+    if (endVal === undefined ? initialTrip?.status === 'completed' : isNaN(endVal)) {
+      setError("End odometer value is required.");
       return;
     }
 
@@ -290,59 +345,34 @@ export const TripEditor: React.FC<TripEditorProps> = ({
       return;
     }
     
-    // Construct Trip object
-    const startTimestamp = startDate ? new Date(startDate).toISOString() : new Date().toISOString();
-    const endTimestamp = endDate ? new Date(endDate).toISOString() : undefined;
-    
-    const resolvedStartLocation = startAddress.trim()
-      ? {
-          ...(initialTrip?.startLocation || initialTrip?.start?.location || { latitude: 0, longitude: 0 }),
-          address: startAddress.trim(),
-          timestamp: startTimestamp
-        }
-      : initialTrip?.startLocation;
-
-    const resolvedEndLocation = endAddress.trim()
-      ? {
-          ...(initialTrip?.endLocation || initialTrip?.end?.location || { latitude: 0, longitude: 0 }),
-          address: endAddress.trim(),
-          timestamp: endTimestamp || new Date().toISOString()
-        }
-      : initialTrip?.endLocation;
-
-    const tripData: Trip = {
+    // Everything that the form does not show stays as it is
+    let trip: Trip = {
+      ...initialTrip,
       id: initialTrip?.id || crypto.randomUUID(),
-      status: endVal ? 'completed' : 'active',
-      verificationStatus: endVal ? (isCommitted ? 'verified' : 'pending') : undefined,
+      status: endVal !== undefined ? 'completed' : 'active',
+      verificationStatus: endVal !== undefined ? (isCommitted ? 'verified' : 'pending') : undefined,
       start: {
+        ...initialTrip?.start,
         value: startVal,
-        timestamp: startTimestamp,
-        imageUrl: startImage,
-        location: resolvedStartLocation || initialTrip?.start?.location
+        timestamp: timeFrom(startDate, initialTrip?.start.timestamp),
+        imageUrl: startImage
       },
-      end: endVal ? {
+      end: endVal !== undefined ? {
+        ...initialTrip?.end,
         value: endVal,
-        timestamp: endTimestamp || new Date().toISOString(),
-        imageUrl: endImage,
-        location: resolvedEndLocation || initialTrip?.end?.location
+        timestamp: timeFrom(endDate, initialTrip?.end?.timestamp),
+        imageUrl: endImage
       } : undefined,
-      distance: initialTrip?.isCalibration ? 0 : (endVal ? (endVal - startVal) : undefined),
+      distance: initialTrip?.isCalibration ? 0 : (endVal !== undefined ? distanceFrom(startVal, endVal) : undefined),
       clientName: clientName,
       notes: notes,
       tripType: tripType,
-      registrationNumber: registrationNumber,
-      trackingMode: initialTrip?.trackingMode,
-      startLocation: resolvedStartLocation,
-      endLocation: resolvedEndLocation,
-      routeCoordinates: initialTrip?.routeCoordinates,
-      triggerSource: initialTrip?.triggerSource,
-      isCalibration: initialTrip?.isCalibration,
-      calibrationDrift: initialTrip?.calibrationDrift,
-      calibrationReason: initialTrip?.calibrationReason
+      registrationNumber: registrationNumber
     };
+    trip = withEditedPlace(trip, 'start', startAddress, startCoords);
+    trip = withEditedPlace(trip, 'end', endAddress, endCoords);
 
-    onSave(tripData);
-    onClose();
+    if (onSave(trip)) onClose();
   };
 
   const handleDeleteClick = () => {
@@ -547,8 +577,8 @@ export const TripEditor: React.FC<TripEditorProps> = ({
                     className="p-2 border border-gray-200 rounded-lg hover:bg-gray-50 flex items-center justify-center shrink-0 w-12"
                     title="Add Photo"
                  >
-                    {startImage ? (
-                        <img src={startImage} alt="Start" className="w-8 h-8 object-cover rounded" />
+                    {startPhoto ? (
+                        <img src={startPhoto} alt="Start" className="w-8 h-8 object-cover rounded" />
                     ) : (
                         <ImageIcon size={20} className="text-gray-400" />
                     )}
@@ -590,8 +620,8 @@ export const TripEditor: React.FC<TripEditorProps> = ({
                     className="p-2 border border-gray-200 rounded-lg hover:bg-gray-50 flex items-center justify-center shrink-0 w-12"
                     title="Add Photo"
                  >
-                    {endImage ? (
-                        <img src={endImage} alt="End" className="w-8 h-8 object-cover rounded" />
+                    {endPhoto ? (
+                        <img src={endPhoto} alt="End" className="w-8 h-8 object-cover rounded" />
                     ) : (
                         <ImageIcon size={20} className="text-gray-400" />
                     )}

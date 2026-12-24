@@ -32,11 +32,12 @@ export interface AddressChooserModalProps {
   startCoordinates?: { latitude: number; longitude: number } | null;
   endCoordinates?: { latitude: number; longitude: number } | null;
   allTrips?: Trip[];
+  /** Returns false when the address could not be saved. Then the dialog stays open. */
   onSelectAddress: (
     address: string,
     newCoords?: { latitude: number; longitude: number },
     target?: 'start' | 'end'
-  ) => void;
+  ) => boolean | void;
   showNotification?: (msg: string, type?: 'success' | 'error') => void;
 }
 
@@ -235,7 +236,7 @@ export const AddressChooserModal: React.FC<AddressChooserModalProps> = ({
       const lon = pos.coords.longitude;
       const addr = await reverseGeocode(lat, lon, true);
       const chosenAddr = addr && !isPlaceholderAddress(addr) ? addr : `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
-      onSelectAddress(chosenAddr, { latitude: lat, longitude: lon }, activeTarget);
+      if (onSelectAddress(chosenAddr, { latitude: lat, longitude: lon }, activeTarget) === false) return;
       showNotification?.(`Set to current location: ${chosenAddr}`, 'success');
       onClose();
     } catch (e: any) {
@@ -247,7 +248,7 @@ export const AddressChooserModal: React.FC<AddressChooserModalProps> = ({
 
   const handleSelect = (addr: string, coords?: { latitude: number; longitude: number }) => {
     if (!addr.trim()) return;
-    onSelectAddress(addr.trim(), coords, activeTarget);
+    if (onSelectAddress(addr.trim(), coords, activeTarget) === false) return;
     showNotification?.(`Address updated: ${addr.trim()}`, 'success');
     onClose();
   };
