@@ -33,11 +33,19 @@ test('a slow address lookup keeps what the driver does in the meantime', async (
 });
 
 test('a photo is kept outside of the trips, and the editor shows it', async ({ page, open }) => {
+  await page.addInitScript(() => {
+    navigator.storage.persist = async () => {
+      sessionStorage.setItem('test_persist', 'asked');
+      return true;
+    };
+  });
   const photo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
   const app = await open({ trips: [trip('t1', { end: { ...trip('t1').end!, imageUrl: photo } })], storage: { easylog_active_trip: runningTrip('a1', { start: { ...runningTrip('a1').start, imageUrl: photo } }) } });
   // localStorage holds about five million characters, and a photo of the camera takes 230,000
   await expect.poll(async () => (await app.stored('easylog_trips'))[0].end.imageUrl).toMatch(/^photo:/);
   await expect.poll(async () => (await app.stored('easylog_active_trip')).start.imageUrl).toMatch(/^photo:/);
+  // Otherwise the browser may throw the photos away when the device runs short of space
+  expect(await page.evaluate(() => sessionStorage.getItem('test_persist'))).toBe('asked');
   await page.reload();
   await page.getByTitle('Edit Trip').click();
   await expect(dialog(page).locator('img')).toHaveAttribute('src', photo);

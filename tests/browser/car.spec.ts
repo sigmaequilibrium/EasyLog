@@ -74,6 +74,20 @@ test('every car starts its own trip, and a device that belongs to no car starts 
   expect(await app.stored('easylog_active_trip')).toMatchObject({ registrationNumber: 'NEW777', tripType: 'personal' });
 });
 
+test('a message stays for four seconds, also right after another one', async ({ page, open }) => {
+  await open();
+  const message = (device: string) => page.getByText(`"${device}" belongs to no car, so no trip was started.`);
+  await connect(page, headphones);
+  await expect(message('WH-1000XM5')).toBeVisible();
+  await page.clock.fastForward(3000);
+  await connect(page, { deviceName: 'JBL Flip 5', deviceMacAddress: '' });
+  await expect(message('JBL Flip 5')).toBeVisible();
+  await page.clock.fastForward(2000);
+  await expect(message('JBL Flip 5')).toBeVisible();
+  await page.clock.fastForward(3000);
+  await expect(message('JBL Flip 5')).toHaveCount(0);
+});
+
 test('no device starts a trip while no car has one', async ({ page, open }) => {
   const app = await open();
   await connect(page, headphones);
@@ -163,6 +177,16 @@ test('the review dialog stays open when the grace period ends, and the next driv
   expect(saved).toMatchObject({ id: 'a1', clientName: 'Smith & Co', distance: 4.2, verificationStatus: 'pending', end: { value: 45214 } });
   expect(Date.parse(saved.end.timestamp)).toBe(Date.parse('2026-12-24T10:00:00+11:00'));
   expect((await app.stored('easylog_active_trip')).start).toMatchObject({ value: 45214 });
+});
+
+test('the review dialog stays open when the driver switches the car off after the tap on End Trip', async ({ page, open }) => {
+  const app = await open({ storage: { ...bluetooth(), easylog_active_trip: runningTrip('a1', { triggerSource: 'bluetooth' }) }, position: here, answer: longStreet });
+  await endButton(page).click();
+  await client(page).fill('Smith & Co');
+  await disconnect(page);
+  await wait(page, 60);
+  await expect(client(page)).toHaveValue('Smith & Co');
+  expect(await app.stored('easylog_trips')).toEqual([trip('t1')]);
 });
 
 const stopped = {

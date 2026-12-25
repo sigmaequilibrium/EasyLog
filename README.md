@@ -66,3 +66,5 @@ GitHub runs all of this for every pull request and every push to `main`: [ci.yml
 How to build the Android app: [android_native/README.md](android_native/README.md).
 
 The version number is in `package.json`, and the app shows the same number at the bottom of the page. Tap it to see what leaves the device, when and to whom.
+
+The build tool for offline use, `vite-plugin-pwa`, still asks for an old `glob` package with known weaknesses. So `package.json` overrides it with version 14. Remove the override once the tool asks for that version itself.

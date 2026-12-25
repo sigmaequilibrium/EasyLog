@@ -42,12 +42,14 @@ test.describe('a camera that takes a while to open', () => {
   const letCameraOpen = (page: Page) => page.evaluate(() => (window as any).testCamera.waiting.forEach((go: () => void) => go()));
   const cameraStates = (page: Page) => expect.poll(() => page.evaluate(() => (window as any).testCamera.tracks.map((track: MediaStreamTrack) => track.readyState)));
 
-  test('works when the scanner is still open', async ({ page, open }) => {
+  test('works when the scanner is still open, and goes off with it', async ({ page, open }) => {
     await open({ storage: camera });
     await startTrip(page);
     await cameraIsAskedFor(page);
     await letCameraOpen(page);
     await cameraStates(page).toEqual(['live']);
+    await dialog(page).locator('button:has(svg.lucide-x)').first().click();
+    await cameraStates(page).toEqual(['ended']);
   });
 
   test('goes off again when the scanner was closed meanwhile', async ({ page, open }) => {

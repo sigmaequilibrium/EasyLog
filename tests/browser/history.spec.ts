@@ -146,3 +146,16 @@ test('sample trips are marked, and go away with the first trip of the driver', a
   await expect(summary(page, 'Total Km')).toHaveText('5');
   expect(await app.stored('easylog_trips')).toHaveLength(1);
 });
+
+test('sample trips also go away with the first car', async ({ page, open }) => {
+  const app = await open({ storage: { easylog_trips: undefined, easylog_vehicles: undefined, easylog_car_setup_completed: undefined } });
+  await expect(page.getByText('Sample', { exact: true })).toHaveCount(2);
+  await page.getByTitle('Settings', { exact: true }).click();
+  await dialog(page).getByRole('button', { name: /1\. Cars/ }).click();
+  await dialog(page).locator('input[type="text"]').first().fill('NEW777');
+  await dialog(page).getByRole('button', { name: 'Add', exact: true }).click();
+  await dialog(page).getByRole('button', { name: 'Done' }).click();
+  await expect(page.getByText('Sample', { exact: true })).toHaveCount(0);
+  await expect(summary(page, 'Total Km')).toHaveText('0');
+  expect(await app.stored('easylog_vehicles')).toEqual(['NEW777']);
+});

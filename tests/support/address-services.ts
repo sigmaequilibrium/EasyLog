@@ -7,8 +7,8 @@ export const STATE_ANSWERS = [
   },
   {
     host: 'photon.komoot.io',
-    answer: { features: [{ properties: { housenumber: '5', street: 'Smith St', district: 'Kew', state: 'Victoria' } }] },
-    address: '5 Smith St, Kew VIC'
+    answer: { features: [{ properties: { housenumber: '5', street: 'Smith St', district: 'Newtown', state: 'New South Wales' } }] },
+    address: '5 Smith St, Newtown NSW'
   },
   {
     host: 'nominatim.openstreetmap.org',
