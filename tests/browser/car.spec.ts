@@ -1,22 +1,9 @@
 import type { Page } from '@playwright/test';
 import { positionsOf, straight } from '../support/drive';
-import { dialog, expect, longStreet, runningTrip, test, trip } from './app';
+import { bluetooth, connect, dialog, disconnect, expect, longStreet, mazda, runningTrip, test, trip, wait } from './app';
 
-const toyota = { vehicleReg: 'ABC123', deviceName: 'Toyota Touch 2', deviceMacAddress: '00:1A:7D:55:22:99', defaultTripType: 'work', autoEndTrip: true };
-const bluetooth = (changes: { disconnectGracePeriodSeconds?: number; autoEndTrip?: boolean } = {}) => ({
-  easylog_bt_config: { enabled: true, ...toyota, disconnectGracePeriodSeconds: 35, ...changes, vehicleMappings: [{ ...toyota, ...changes }] }
-});
-
+const headphones = { deviceName: 'WH-1000XM5', deviceMacAddress: '00:11:22:33:44:77' };
 const here = { latitude: -33.8, longitude: 151 };
-const connect = (page: Page) =>
-  page.evaluate(({ deviceName: device, deviceMacAddress: macAddress }) => window.dispatchEvent(new CustomEvent('android_bluetooth_connected', { detail: { device, macAddress } })), toyota);
-const disconnect = (page: Page) => page.evaluate(() => window.dispatchEvent(new CustomEvent('android_bluetooth_disconnected')));
-/** The clock of the phone goes on, and so do the timers of the app. */
-const wait = async (page: Page, seconds: number) => {
-  const now = await page.evaluate(() => Date.now());
-  await page.clock.setFixedTime(now + seconds * 1000);
-  await page.clock.fastForward(seconds * 1000);
-};
 const endButton = (page: Page) => page.getByRole('button', { name: /End Trip & Save/ });
 const client = (page: Page) => dialog(page).getByPlaceholder('e.g. Acme Corp');
 
@@ -75,6 +62,67 @@ test('starting the engine cuts the Bluetooth for a moment, and the trip goes on'
   await wait(page, 60);
   expect((await app.stored('easylog_active_trip')).id).toBe(id);
   expect(await app.stored('easylog_trips')).toEqual([trip('t1')]);
+});
+
+test('every car starts its own trip, and a device that belongs to no car starts none', async ({ page, open }) => {
+  const app = await open({ storage: bluetooth() });
+  await expect(page.getByText('Tracks only in your car (ABC123, NEW777)')).toBeVisible();
+  await connect(page, headphones);
+  await expect(page.getByText('"WH-1000XM5" belongs to no car, so no trip was started.')).toBeVisible();
+  expect(await app.stored('easylog_active_trip')).toBeNull();
+  await connect(page, mazda);
+  expect(await app.stored('easylog_active_trip')).toMatchObject({ registrationNumber: 'NEW777', tripType: 'personal' });
+});
+
+test('no device starts a trip while no car has one', async ({ page, open }) => {
+  const app = await open();
+  await connect(page, headphones);
+  await expect(page.getByText('"WH-1000XM5" belongs to no car, so no trip was started.')).toBeVisible();
+  expect(await app.stored('easylog_active_trip')).toBeNull();
+});
+
+test('a link starts a trip for its device, or for the first car when it names none', async ({ page, open }) => {
+  const app = await open({ storage: bluetooth(), search: '?action=start_trip&device=WH-1000XM5' });
+  await expect(page.getByText('"WH-1000XM5" belongs to no car, so no trip was started.')).toBeVisible();
+  expect(await app.stored('easylog_active_trip')).toBeNull();
+  for (const [search, vehicle] of [['&device=Mazda%20Connect', 'NEW777'], ['&mac=28:56:C1:0A:9B:77', 'NEW777'], ['&vehicle=new777', 'NEW777'], ['', 'ABC123']]) {
+    await page.goto(`/?action=start_trip${search}`);
+    await expect.poll(async () => (await app.stored('easylog_active_trip'))?.registrationNumber, search).toBe(vehicle);
+    await page.evaluate(() => localStorage.removeItem('easylog_active_trip'));
+  }
+});
+
+test('the driver changes to another car within the grace period: these are two trips', async ({ page, open }) => {
+  const app = await open({ storage: { ...bluetooth(), easylog_active_trip: runningTrip('a1', { triggerSource: 'bluetooth' }) }, position: here, answer: longStreet });
+  await disconnect(page);
+  await wait(page, 20);
+  await connect(page, mazda);
+  expect((await app.stored('easylog_trips'))[0]).toMatchObject({ id: 'a1', registrationNumber: 'ABC123', distance: 4.2, end: { value: 45214, timestamp: '2026-12-23T23:00:00.000Z' } });
+  expect(await app.stored('easylog_active_trip')).toMatchObject({ registrationNumber: 'NEW777', tripType: 'personal', distance: 0 });
+});
+
+test('Passenger Mode during a drive: the trip ends with the car, and the next connection starts none', async ({ page, open }) => {
+  const app = await open({ storage: { ...bluetooth(), easylog_active_trip: runningTrip('a1', { triggerSource: 'bluetooth' }) }, position: here, answer: longStreet });
+  await page.getByTitle('Settings', { exact: true }).click();
+  await dialog(page).getByRole('button', { name: /4\. Auto/ }).click();
+  await dialog(page).locator('div:has(> input)', { hasText: 'Passenger Mode Quick-Toggle' }).getByRole('checkbox').check();
+  await expect(page.getByText('No new trip starts by itself. The running trip goes on.')).toBeVisible();
+  await disconnect(page);
+  await wait(page, 36);
+  expect((await app.stored('easylog_trips'))[0]).toMatchObject({ id: 'a1', distance: 4.2, verificationStatus: 'pending' });
+  await connect(page);
+  await expect(page.getByText('Passenger Mode is active. Auto-tracking skipped')).toBeVisible();
+  expect(await app.stored('easylog_active_trip')).toBeNull();
+});
+
+test('headphones do not keep the trip of a car going', async ({ page, open }) => {
+  const app = await open({ storage: { ...bluetooth(), easylog_active_trip: runningTrip('a1', { triggerSource: 'bluetooth' }) }, position: here, answer: longStreet });
+  await disconnect(page);
+  await wait(page, 20);
+  await connect(page, headphones);
+  await wait(page, 20);
+  expect((await app.stored('easylog_trips'))[0]).toMatchObject({ id: 'a1', distance: 4.2 });
+  expect(await app.stored('easylog_active_trip')).toBeNull();
 });
 
 test('the car starts the trip while the driver fills in the form: it is one trip', async ({ page, open }) => {
@@ -147,8 +195,8 @@ test('a Bluetooth beacon that goes out of range ends the trip where the car is',
   await expect(dialog(page).getByText(/Connected to/).first()).toBeVisible();
   await dialog(page).getByRole('button', { name: /Save & Apply All/ }).click();
 
-  // The trip starts after the beacon was paired
-  await connect(page);
+  // The trip starts after the beacon was paired. From then on, the beacon is the device of the car.
+  await connect(page, { deviceName: 'Veepeak OBD', deviceMacAddress: '' });
   await expect(endButton(page)).toBeVisible();
   const positions = positionsOf(straight(60));
   await app.moveTo(...positions);

@@ -83,7 +83,7 @@ test('"bun run dev" keeps the snapshots and the settings', async ({ page, open }
     write: false,
     format: 'esm',
     jsx: 'automatic',
-    loader: { '.css': 'empty' },
+    loader: { '.css': 'empty', '.kt': 'text', '.xml': 'text' },
     define: { 'process.env.NODE_ENV': '"development"', 'import.meta.env.VITE_BUILD_DATE': '"2026-12-24"' },
     plugins: [{
       name: 'without service worker',

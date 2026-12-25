@@ -229,6 +229,7 @@ export default function App() {
   const [bluetoothConfig] = useStoredSetting<BluetoothConfig>(STORAGE_KEY_BT_CONFIG, getStoredBluetoothConfig);
   const [passengerMode, setPassengerMode] = useStoredSetting(STORAGE_KEY_PASSENGER_MODE, text => text === 'true');
   const hasProcessedUrlAction = useRef(false);
+  const carsWithDevice = (bluetoothConfig.vehicleMappings ?? []).filter(({ deviceName }) => deviceName).map(({ vehicleReg }) => vehicleReg);
 
   // Bluetooth Engine Crank & Disconnect Grace Period
   const graceSeconds = bluetoothConfig.disconnectGracePeriodSeconds ?? 35;
@@ -668,7 +669,12 @@ export default function App() {
   const handlePassengerModeToggle = (val: boolean) => {
     setPassengerMode(val);
     if (val) {
-      showNotification("Passenger Mode Active: Auto-tracking paused while riding as a passenger.", "success");
+      showNotification(
+        activeTrip
+          ? "Passenger Mode Active: No new trip starts by itself. The running trip goes on."
+          : "Passenger Mode Active: Auto-tracking paused while riding as a passenger.",
+        "success"
+      );
     } else {
       showNotification("Passenger Mode Disabled: Normal vehicle tracking active.", "success");
     }
@@ -741,14 +747,25 @@ export default function App() {
       return;
     }
 
+    // Resolve vehicle registration using multi-vehicle Bluetooth allocation mapping
+    // Unchanging MAC address is prioritized first, then friendly device name
+    const device = triggeredByDevice || macAddress;
+    const match = getVehicleForBluetoothDevice(triggeredByDevice, bluetoothConfig, macAddress);
+    const car = (customVehicle || match?.vehicleReg)?.toUpperCase();
+    if (device && !car) {
+      showNotification(`"${device}" belongs to no car, so no trip was started.`, "error");
+      return;
+    }
+
     const running = logbook.get().activeTrip;
     const carGone = running?.recording?.carGone;
+    const isOtherCar = !!car && running?.triggerSource === 'bluetooth' && running.registrationNumber !== car;
     const isInGracePeriod = !!pendingDisconnectTimerRef.current;
     stopDisconnectTimer();
 
-    if (running && carGone && Date.now() - Date.parse(carGone.time) > graceSeconds * 1000) {
-      // 1. The drive before is over, and the next one begins. The page was closed or asleep when the grace period
-      // ended, or the driver has not finished reviewing the trip.
+    if (running && carGone && (isOtherCar || Date.now() - Date.parse(carGone.time) > graceSeconds * 1000)) {
+      // 1. The drive before is over, and the next one begins. The driver has changed to another car, the page was closed
+      // or asleep when the grace period ended, or the driver has not finished reviewing the trip.
       if (!endCarTrip(running, carGone)) return;
     } else if (running) {
       // 2. If already tracking, ignore redundant/reconnection connect signals quietly without showing error
@@ -762,26 +779,8 @@ export default function App() {
       return;
     }
 
-    // Resolve vehicle registration & preferences using multi-vehicle Bluetooth allocation mapping
-    // Unchanging MAC address is prioritized first, then friendly device name
-    let allocatedVehicle = customVehicle;
-    let allocatedTripType = bluetoothConfig.defaultTripType || 'work';
-    let matchedDeviceName = triggeredByDevice;
-
-    if (triggeredByDevice || macAddress) {
-      const match = getVehicleForBluetoothDevice(triggeredByDevice, bluetoothConfig, macAddress);
-      if (match.vehicleReg && !customVehicle) {
-        allocatedVehicle = match.vehicleReg;
-      }
-      if (match.tripType) {
-        allocatedTripType = match.tripType;
-      }
-      if (match.matchedMapping?.deviceName) {
-        matchedDeviceName = match.matchedMapping.deviceName;
-      }
-    }
-
-    const targetVehicle = (allocatedVehicle || bluetoothConfig.vehicleReg || vehicles[0] || 'MY-CAR').toUpperCase();
+    // A signal without a device or a car, such as a simple automation, is for the primary car
+    const targetVehicle = car || (bluetoothConfig.vehicleReg || vehicles[0] || 'MY-CAR').toUpperCase();
     updateVehiclesList(targetVehicle);
 
     // The trip starts at once, so that the car can also end it at once. The first exact position is its start.
@@ -796,7 +795,7 @@ export default function App() {
       },
       distance: 0,
       status: 'active',
-      tripType: allocatedTripType,
+      tripType: getTripTypeForVehicle(targetVehicle, bluetoothConfig),
       registrationNumber: targetVehicle,
       trackingMode: 'gps',
       triggerSource: 'bluetooth',
@@ -807,7 +806,8 @@ export default function App() {
     playTripStartTone();
     triggerHaptic('start');
 
-    const devLabel = matchedDeviceName ? ` (${matchedDeviceName})` : '';
+    const deviceName = match?.matchedMapping.deviceName || triggeredByDevice;
+    const devLabel = deviceName ? ` (${deviceName})` : '';
     showNotification(`🚗 Connected to Car${devLabel}! Auto-tracking started for ${targetVehicle}`, "success");
   };
 
@@ -1137,6 +1137,16 @@ export default function App() {
       }
   };
 
+  /** Saves a file in the downloads. A browser shows that by itself, but the Android app does not. */
+  const saveDownload = async (blob: Blob, name: string) => {
+    try {
+      await downloadFile(blob, name);
+      if ((window as any).AndroidBridge) showNotification(`Saved in your downloads: ${name}`);
+    } catch (e) {
+      showNotification((e as Error).message, 'error');
+    }
+  };
+
   const handleExport = () => {
     const periodTrips = trips.filter(trip =>
       (!filterRego || trip.registrationNumber === filterRego) && isInPeriod(trip.start.timestamp, startDate, endDate)
@@ -1155,14 +1165,14 @@ export default function App() {
     const csvContent = buildCsv({ periodTrips, rows, unit: distanceUnit, startDate, endDate, vehicle: filterRego, locale: navigator.language });
 
     // The mark at the start tells Excel that the file is UTF-8
-    downloadFile(new Blob(['\uFEFF', csvContent], { type: 'text/csv;charset=utf-8;' }), `easylog_logbook_${localDay(new Date())}.csv`);
+    void saveDownload(new Blob(['\uFEFF', csvContent], { type: 'text/csv;charset=utf-8;' }), `easylog_logbook_${localDay(new Date())}.csv`);
   };
 
   /** Downloads the whole logbook: trips, photos, the running trip and the settings. */
   const downloadLogbook = async (kind: 'backup' | 'archive') => {
     const { trips, activeTrip, unit } = logbook.get();
     const name = `easylog-${kind}-${localDay(new Date())}.json`;
-    downloadFile(await writeBackupFile({ trips, activeTrip, unit }, readSettings()), name);
+    await downloadFile(await writeBackupFile({ trips, activeTrip, unit }, readSettings()), name);
     return { name, trips, activeTrip };
   };
 
@@ -1171,7 +1181,7 @@ export default function App() {
       const { name, trips } = await downloadLogbook('backup');
       showNotification(`Exported ${countTrips(trips.length)} to ${name}`);
     } catch (e) {
-      showNotification("Failed to export the logbook", "error");
+      showNotification(`Failed to export the logbook. ${(e as Error).message}`, "error");
     }
   };
   
@@ -1189,7 +1199,7 @@ export default function App() {
         cancelLabel: 'Keep my trips'
       });
     } catch (e) {
-      alert("Failed to generate archive. Data was NOT reset.");
+      alert(`Failed to generate archive. Data was NOT reset. ${(e as Error).message}`);
     }
   };
 
@@ -1259,7 +1269,7 @@ export default function App() {
       showNotification("Failed to load external file", 'error');
       return;
     }
-    downloadFile(new Blob([text], { type: 'application/json' }), `easylog-snapshot-${localDay(new Date(backup.timestamp))}.json`);
+    await saveDownload(new Blob([text], { type: 'application/json' }), `easylog-snapshot-${localDay(new Date(backup.timestamp))}.json`);
   };
   
   const handleRestoreFile = async (file: File) => {
@@ -1328,6 +1338,7 @@ export default function App() {
       bridge.clearCompletedNativeTrips?.();
       added.forEach(trip => {
         showNotification(`🚗 Synced background trip: ${trip.distance} ${distanceUnit} logged for ${trip.registrationNumber}!`, 'success');
+        void findAddressesLater(trip); // Android lists a drive before it has found the address of its end
       });
     } catch (e) {
       console.warn('Error syncing native trips', e);
@@ -1361,7 +1372,7 @@ export default function App() {
         hasProcessedUrlAction.current = true;
         window.history.replaceState({}, document.title, window.location.pathname);
         setTimeout(() => {
-          latest.current.startBluetoothTrip(vehicleParam || undefined);
+          latest.current.startBluetoothTrip(vehicleParam || undefined, params.get('device') || undefined, params.get('mac') || undefined);
         }, 500);
       } else if (action === 'end_trip' || action === 'bluetooth_end') {
         hasProcessedUrlAction.current = true;
@@ -1762,8 +1773,8 @@ export default function App() {
                        </span>
                      </div>
                      <p className="text-[10px] text-gray-500 truncate">
-                       {bluetoothConfig.deviceName
-                         ? `Tracks only in your car (${bluetoothConfig.vehicleReg || 'All'}) • Passenger rides ignored`
+                       {carsWithDevice.length > 0
+                         ? `Tracks only in your car (${carsWithDevice.join(', ')}) • Passenger rides ignored`
                          : 'Only track in your car • Ignores passenger rides'}
                      </p>
                    </div>

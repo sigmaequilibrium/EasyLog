@@ -133,8 +133,8 @@ export function getStoredBluetoothConfig(): BluetoothConfig {
       const parsed = JSON.parse(raw);
       const config: BluetoothConfig = { ...DEFAULT_BT_CONFIG, ...parsed };
 
-      // Ensure vehicleMappings array is populated
-      if (!config.vehicleMappings || !Array.isArray(config.vehicleMappings)) {
+      // Ensure vehicleMappings array is populated. The settings of older versions only know one car.
+      if (!Array.isArray(config.vehicleMappings) || config.vehicleMappings.length === 0) {
         config.vehicleMappings = [];
         if (config.vehicleReg && config.deviceName) {
           config.vehicleMappings.push({
@@ -198,12 +198,13 @@ export function getTripTypeForVehicle(vehicle: string, config: BluetoothConfig):
 /**
  * Finds which vehicle is allocated to a specific connected Bluetooth device.
  * Matches on MAC Address (unchanging unique hardware identifier) FIRST, then falls back to friendly name.
+ * Returns null for a device that belongs to no vehicle, such as headphones.
  */
 export function getVehicleForBluetoothDevice(
   deviceName: string | undefined,
   config: BluetoothConfig,
   deviceMac?: string
-): { vehicleReg: string; tripType: 'work' | 'personal'; autoEndTrip: boolean; matchedMapping?: VehicleBluetoothMapping } {
+): { vehicleReg: string; tripType: 'work' | 'personal'; autoEndTrip: boolean; matchedMapping: VehicleBluetoothMapping } | null {
   const cleanMac = normalizeMacAddress(deviceMac);
   const cleanInput = deviceName?.trim().toLowerCase() || '';
 
@@ -257,7 +258,7 @@ export function getVehicleForBluetoothDevice(
       // 1D. Match by friendly device name (partial/substring match)
       const partialMatch = config.vehicleMappings.find((m) => {
         const target = m.deviceName.trim().toLowerCase();
-        return target.length > 2 && (cleanInput.includes(target) || target.includes(cleanInput));
+        return Math.min(target.length, cleanInput.length) > 2 && (cleanInput.includes(target) || target.includes(cleanInput));
       });
       if (partialMatch) {
         return {
@@ -270,12 +271,7 @@ export function getVehicleForBluetoothDevice(
     }
   }
 
-  // 2. Fall back to primary vehicle and device
-  return {
-    vehicleReg: config.vehicleReg || '',
-    tripType: config.defaultTripType || 'work',
-    autoEndTrip: config.autoEndTrip ?? true
-  };
+  return null;
 }
 
 /**
@@ -593,10 +589,13 @@ export function isNativeAndroidApp(): boolean {
 export function syncWithNativeAndroidBridge(config: BluetoothConfig, passengerMode: boolean = false): boolean {
   if (typeof window !== 'undefined' && (window as any).AndroidBridge?.syncPreferences) {
     try {
-      (window as any).AndroidBridge.syncPreferences(
-        config.deviceName || '',
-        config.vehicleReg || '',
-        passengerMode
+      const cars = (config.vehicleMappings ?? []).filter(({ deviceName }) => deviceName?.trim());
+      // An older Android app knows only this one car. Without a car it would record with every device, so it gets
+      // Passenger Mode then.
+      const car = cars.find(({ vehicleReg }) => vehicleReg === config.vehicleReg) ?? cars[0];
+      (window as any).AndroidBridge.syncPreferences(car?.deviceName ?? '', car?.vehicleReg ?? '', passengerMode || !car);
+      (window as any).AndroidBridge.syncCars?.(
+        JSON.stringify(cars.map(({ deviceName, deviceMacAddress, vehicleReg }) => ({ name: deviceName, macAddress: deviceMacAddress ?? '', vehicleReg })))
       );
       return true;
     } catch (e) {

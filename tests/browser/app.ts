@@ -103,6 +103,35 @@ export const longStreet = (url: URL) => {
   return { address: { Address: `${Math.round(latitude * -10_000)} Long St`, Neighborhood: 'Sydney', RegionAbbr: 'NSW' } };
 };
 
+/** Two cars, each with its own Bluetooth device. */
+export const toyota = { vehicleReg: 'ABC123', deviceName: 'Toyota Touch 2', deviceMacAddress: '00:1A:7D:55:22:99', defaultTripType: 'work', autoEndTrip: true };
+export const mazda = { vehicleReg: 'NEW777', deviceName: 'Mazda Connect', deviceMacAddress: '28:56:C1:0A:9B:77', defaultTripType: 'personal', autoEndTrip: true };
+
+/** The Bluetooth settings with both cars, for `storage`. */
+export const bluetooth = (changes: { disconnectGracePeriodSeconds?: number; autoEndTrip?: boolean } = {}) => ({
+  easylog_vehicles: ['ABC123', 'NEW777'],
+  easylog_bt_config: { enabled: true, ...toyota, disconnectGracePeriodSeconds: 35, ...changes, vehicleMappings: [{ ...toyota, ...changes }, { ...mazda, ...changes }] }
+});
+
+async function signal(page: Page, name: string, detail?: object) {
+  // The app starts to listen a moment after the page has loaded
+  await expect.poll(() => page.evaluate(() => 'EasyLogNative' in window)).toBe(true);
+  await page.evaluate(([type, values]) => window.dispatchEvent(new CustomEvent(type, { detail: values })), [name, detail] as const);
+}
+
+/** The phone connects to a Bluetooth device. Without another one, it is the Toyota. */
+export const connect = (page: Page, { deviceName: device, deviceMacAddress: macAddress }: { deviceName: string; deviceMacAddress: string } = toyota) =>
+  signal(page, 'android_bluetooth_connected', { device, macAddress });
+
+export const disconnect = (page: Page) => signal(page, 'android_bluetooth_disconnected');
+
+/** The clock of the phone goes on, and so do the timers of the app. */
+export async function wait(page: Page, seconds: number) {
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.setFixedTime(now + seconds * 1000);
+  await page.clock.fastForward(seconds * 1000);
+}
+
 /** How many pixels of an element are cut off on the left or right, by the screen or by a box around it. */
 export function cutOff(element: Locator): Promise<number> {
   return element.evaluate((el) => {

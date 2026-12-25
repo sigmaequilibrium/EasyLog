@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { positionsOf, straight } from '../support/drive';
-import { expect, runningTrip, summary, test, trip } from './app';
+import { bluetooth, expect, mazda, question, runningTrip, summary, test, toyota, trip } from './app';
 
 const car = { vehicleReg: 'ABC123', deviceName: 'Toyota Touch 2', deviceMacAddress: '00:1A:7D:55:22:99', defaultTripType: 'work' };
 const config = (changes: { autoEndTrip: boolean; disconnectGracePeriodSeconds: number }) => ({
@@ -145,4 +146,108 @@ test('drives while the app was closed get the type of their car', async ({ page,
   await expect.poll(async () => (await app.stored('easylog_trips')).length).toBe(4);
   const trips = await app.stored('easylog_trips');
   expect(trips.map((t: any) => [t.registrationNumber, t.tripType, t.start.value])).toEqual([['FAM555', 'personal', 0], ['ABC123', 'work', 45218], ['ABC123', 'work', 45210], ['ABC123', 'work', 45200]]);
+});
+
+test('a drive that Android lists without the address of its end gets it from the coordinates', async ({ page, open }) => {
+  await inAndroidApp(page);
+  const app = await open();
+  await page.clock.fastForward(2000); // by now, the app has looked up what was missing when it opened
+  await service(page, {
+    drives: [{
+      id: 'n1', vehicleReg: 'ABC123', distanceKm: 24, startTime: '2026-12-23T22:00:00.000Z', endTime: '2026-12-23T22:30:00.000Z',
+      startLat: -33.8688, startLon: 151.2093, startAddress: '1 Start St, Sydney New South Wales', endLat: -33.8, endLon: 151.1, endAddress: 'End Location'
+    }]
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect.poll(async () => (await app.stored('easylog_trips'))[0].endLocation?.address).toBe('2 End St, Ryde New South Wales');
+});
+
+/** Adds functions to the Android app that note what the web app sends: to window.testTold, by the name of the function. */
+const noteCalls = (page: Page, answers: Record<string, unknown>) =>
+  page.addInitScript((all) => {
+    const told: Record<string, unknown[][]> = {};
+    for (const [name, answer] of Object.entries(all)) {
+      told[name] = [];
+      (window as any).AndroidBridge[name] = (...values: unknown[]) => (told[name].push(values), answer);
+    }
+    Object.assign(window, { testTold: told });
+  }, answers);
+
+test('the Android app learns every car with its device, at the start and after every change', async ({ page, open }) => {
+  await inAndroidApp(page);
+  await noteCalls(page, { syncPreferences: null, syncCars: null });
+  await open({ storage: bluetooth() });
+  const cars = JSON.stringify([toyota, mazda].map(({ deviceName, deviceMacAddress, vehicleReg }) => ({ name: deviceName, macAddress: deviceMacAddress, vehicleReg })));
+  const newest = () => page.evaluate(() => Object.values((window as any).testTold).map((calls: any) => calls.at(-1)));
+  await expect.poll(newest).toEqual([['Toyota Touch 2', 'ABC123', false], [cars]]);
+  await page.getByTitle(/Toggle Passenger Mode/).click();
+  await expect.poll(newest).toEqual([['Toyota Touch 2', 'ABC123', true], [cars]]);
+});
+
+test('a tap on a drive that Android has logged opens the trips to verify, also while the page still loads', async ({ page, open }) => {
+  // What MainActivity.kt runs as soon as the page has loaded. The web app starts to listen a moment later.
+  const kotlin = readFileSync('android_native/MainActivity.kt', 'utf8');
+  const message = kotlin.match(/action == "verify_trips"\) \{\s+runInWebApp\("(.+)"\)/)![1];
+  const script = kotlin.match(/\(function run\(\) \{.+?\}\)\(\);/s)![0].replace('$script', message);
+  await page.addInitScript((code) => window.addEventListener('load', () => (0, eval)(code)), script);
+  await open({ trips: [trip('p1', { verificationStatus: 'pending' })] });
+  await expect(page.getByRole('heading', { name: /Trip Verification Queue/ })).toBeVisible();
+});
+
+const exportBackup = async (page: Page) => {
+  await page.getByTitle('Settings', { exact: true }).click();
+  await page.getByRole('button', { name: /\d\. Backup/ }).click();
+  await page.getByRole('button', { name: 'Export Latest Backup' }).click();
+};
+
+test('the Android app gets an export in pieces, because photos make it large', async ({ page, open }) => {
+  await inAndroidApp(page);
+  await noteCalls(page, { saveFile: true });
+  const photo = `data:image/jpeg;base64,${'QUJD'.repeat(900_000)}`;
+  const app = await open({ trips: [trip('t1', { notes: 'Café', end: { ...trip('t1').end!, imageUrl: photo } })] });
+  // The photo moves out of the trips first, see storage.spec.ts
+  await expect.poll(async () => (await app.stored('easylog_trips'))[0].end.imageUrl).toMatch(/^photo:/);
+  await exportBackup(page);
+  await expect(page.getByText('Exported 1 trip to easylog-backup-2026-12-24.json')).toBeVisible();
+
+  const saved = await page.evaluate(() => {
+    const pieces: [string, string, string, boolean][] = (window as any).testTold.saveFile;
+    const bytes = pieces.map(([, , base64]) => atob(base64)).join('');
+    const [{ notes, end }] = JSON.parse(new TextDecoder().decode(Uint8Array.from(bytes, (byte) => byte.charCodeAt(0)))).history;
+    return { files: new Set(pieces.map(([id, name]) => `${name} ${id}`)).size, last: pieces.map((piece) => piece[3]), notes, photoSize: end.imageUrl.length };
+  });
+  expect(saved).toEqual({ files: 1, last: [false, true], notes: 'Café', photoSize: photo.length });
+});
+
+test('the Android app saves the CSV file, and says where', async ({ page, open }) => {
+  await inAndroidApp(page);
+  await noteCalls(page, { saveFile: true });
+  await open();
+  await page.getByRole('button', { name: /Export CSV/ }).click();
+  await expect(page.getByText('Saved in your downloads: easylog_logbook_2026-12-24.csv')).toBeVisible();
+  const [[, name, base64, isLast]] = await page.evaluate(() => (window as any).testTold.saveFile);
+  expect([name, isLast]).toEqual(['easylog_logbook_2026-12-24.csv', true]);
+  // Excel needs the mark at the start
+  expect(Buffer.from(base64, 'base64').toString('utf8')).toMatch(/^\uFEFF/);
+});
+
+test('nothing is cleared when the phone could not save the archive', async ({ page, open }) => {
+  await inAndroidApp(page);
+  await noteCalls(page, { saveFile: false });
+  const app = await open({ trips: [trip('t2'), trip('t1')] });
+  await page.getByTitle('Settings', { exact: true }).click();
+  await page.getByRole('button', { name: /\d\. Backup/ }).click();
+  await page.getByRole('button', { name: 'Archive & Reset' }).click();
+  const [alert] = await Promise.all([page.waitForEvent('dialog'), page.getByRole('button', { name: 'Confirm Reset' }).click({ noWaitAfter: true })]);
+  expect(alert.message()).toBe('Failed to generate archive. Data was NOT reset. The phone could not save the file. Check its free space.');
+  await alert.accept();
+  await expect(question(page)).toHaveCount(0);
+  expect((await app.stored('easylog_trips')).length).toBe(2);
+});
+
+test('an Android app that is too old to save files says so', async ({ page, open }) => {
+  await inAndroidApp(page);
+  await open();
+  await exportBackup(page);
+  await expect(page.getByText('This version of the Android app cannot save files. Install the newest one.')).toBeVisible();
 });

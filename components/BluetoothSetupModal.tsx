@@ -54,6 +54,19 @@ import {
   isValidMacAddress,
   generateDeviceHardwareMac
 } from '../services/bluetoothService';
+import { downloadFile } from '../services/download';
+import manifest from '../android_native/AndroidManifest.xml?raw';
+import receiver from '../android_native/CarBluetoothReceiver.kt?raw';
+import service from '../android_native/EasyLogTrackingService.kt?raw';
+import activity from '../android_native/MainActivity.kt?raw';
+
+// The files of the Android app, as they are in the folder android_native
+const ANDROID_FILES = {
+  receiver: { name: 'CarBluetoothReceiver.kt', source: receiver },
+  manifest: { name: 'AndroidManifest.xml', source: manifest },
+  service: { name: 'EasyLogTrackingService.kt', source: service },
+  activity: { name: 'MainActivity.kt', source: activity }
+};
 
 interface BluetoothSetupModalProps {
   isOpen: boolean;
@@ -81,7 +94,7 @@ export const BluetoothSetupModal: React.FC<BluetoothSetupModalProps> = ({
   showNotification
 }) => {
   const [activeTab, setActiveTab] = useState<'playstore' | 'tasker' | 'ios' | 'android' | 'ble'>('playstore');
-  const [selectedCodeSnippet, setSelectedCodeSnippet] = useState<'manifest' | 'receiver' | 'service' | 'bridge'>('receiver');
+  const [selectedCodeSnippet, setSelectedCodeSnippet] = useState<keyof typeof ANDROID_FILES>('receiver');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [bleStatus, setBleStatus] = useState<string | null>(getActiveBleDeviceName());
   const [isBleConnecting, setIsBleConnecting] = useState(false);
@@ -545,110 +558,13 @@ export const BluetoothSetupModal: React.FC<BluetoothSetupModalProps> = ({
     onClose();
   };
 
-  const ANDROID_SNIPPETS = {
-    manifest: `<!-- AndroidManifest.xml -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.easylog.app">
-
-    <!-- Play Store Native Bluetooth Permissions -->
-    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
-    <application android:label="EasyLog" ...>
-        <!-- Native Car Bluetooth Broadcast Receiver -->
-        <receiver android:name=".CarBluetoothReceiver" android:exported="true">
-            <intent-filter>
-                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
-                <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED" />
-            </intent-filter>
-        </receiver>
-
-        <!-- Ongoing GPS Drive Tracking Service -->
-        <service
-            android:name=".EasyLogTrackingService"
-            android:foregroundServiceType="location" />
-    </application>
-</manifest>`,
-
-    receiver: `// CarBluetoothReceiver.kt
-// Listens directly to Android OS Bluetooth broadcasts (Zero Tasker Needed)
-package com.easylog.app
-
-import android.bluetooth.BluetoothDevice
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import androidx.core.content.ContextCompat
-
-class CarBluetoothReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
-        val deviceName = device?.name ?: "Car Bluetooth"
-
-        when (intent.action) {
-            BluetoothDevice.ACTION_ACL_CONNECTED -> {
-                // Starts background GPS drive service immediately
-                val serviceIntent = Intent(context, EasyLogTrackingService::class.java).apply {
-                    action = EasyLogTrackingService.ACTION_START_TRACKING
-                    putExtra("device_name", deviceName)
-                }
-                ContextCompat.startForegroundService(context, serviceIntent)
-            }
-            BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
-                // Engine off: stops tracking and posts ATO verification alert
-                val serviceIntent = Intent(context, EasyLogTrackingService::class.java).apply {
-                    action = EasyLogTrackingService.ACTION_STOP_TRACKING
-                }
-                context.startService(serviceIntent)
-            }
-        }
+  const handleDownload = async (filename: string, content: string, type: string, nextStep: string) => {
+    try {
+      await downloadFile(new Blob([content], { type }), filename);
+      showNotification(`Downloaded ${filename}! ${nextStep}`, 'success');
+    } catch (e) {
+      showNotification((e as Error).message, 'error');
     }
-}`,
-
-    service: `// EasyLogTrackingService.kt
-// Foreground GPS service with persistent notification
-package com.easylog.app
-
-import android.app.Service
-import android.content.Intent
-import android.location.Location
-import android.location.LocationListener
-import androidx.core.app.NotificationCompat
-
-class EasyLogTrackingService : Service(), LocationListener {
-    // 1. Shows persistent driving notification: "🚗 EasyLog: Tracking Drive..."
-    // 2. Records GPS points into route history
-    // 3. Complies 100% with Google Play Store background location requirements
-    // 4. On engine stop, posts interactive alert: "Tap to verify Work vs Personal"
-}`,
-
-    bridge: `// MainActivity.kt (JavaScript Bridge)
-// Directly binds the native Android shell with EasyLog:
-webView.addJavascriptInterface(object {
-    @JavascriptInterface
-    fun syncPreferences(carName: String, rego: String, passengerMode: Boolean) {
-        // Saves Bluetooth device filter & passenger mode to SharedPreferences
-    }
-}, "AndroidBridge")
-
-// When car connects, triggers directly into EasyLog web UI:
-webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName')", null)`
-  };
-
-  const handleDownloadAndroidFile = (filename: string, content: string) => {
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    showNotification('Downloaded ' + filename + '! Ready for Android Studio.', 'success');
   };
 
   if (!isOpen) return null;
@@ -710,16 +626,7 @@ webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName'
  </Task>
 </TaskerData>`;
 
-    const blob = new Blob([xmlContent], { type: 'application/xml' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `EasyLog_Car_Bluetooth.prf.xml`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    showNotification('Downloaded EasyLog_Car_Bluetooth.prf.xml! In Tasker: tap Profiles > Import Profile.', 'success');
+    void handleDownload('EasyLog_Car_Bluetooth.prf.xml', xmlContent, 'application/xml', 'In Tasker: tap Profiles > Import Profile.');
   };
 
   const handleBleConnect = async () => {
@@ -1540,7 +1447,7 @@ webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName'
                       <div>
                         <strong className="text-gray-900">Autonomous GPS Foreground Service:</strong>
                         <p className="text-gray-600">
-                          Starts low-power drive tracking and posts: <em>"🚗 EasyLog: Tracking Drive for {selectedVehicle || 'your car'}..."</em>
+                          Starts drive tracking and posts: <em>"🚗 EasyLog Drive Active • 0.0 km"</em>
                         </p>
                       </div>
                     </div>
@@ -1640,16 +1547,25 @@ webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName'
                     >
                       TrackingService.kt
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCodeSnippet('activity')}
+                      className={`flex-1 px-2 py-1 rounded-md font-semibold transition ${
+                        selectedCodeSnippet === 'activity' ? 'bg-white text-emerald-800 shadow-2xs font-bold' : 'text-gray-500'
+                      }`}
+                    >
+                      MainActivity.kt
+                    </button>
                   </div>
 
                   <div className="relative">
                     <pre className="p-3 bg-gray-900 text-gray-100 font-mono text-[10px] rounded-xl overflow-x-auto max-h-40 border border-gray-800">
-                      {ANDROID_SNIPPETS[selectedCodeSnippet]}
+                      {ANDROID_FILES[selectedCodeSnippet].source}
                     </pre>
                     <div className="absolute top-2 right-2 flex gap-1">
                       <button
                         type="button"
-                        onClick={() => copyToClipboard(ANDROID_SNIPPETS[selectedCodeSnippet], 'code_' + selectedCodeSnippet)}
+                        onClick={() => copyToClipboard(ANDROID_FILES[selectedCodeSnippet].source, 'code_' + selectedCodeSnippet)}
                         className="p-1 bg-gray-800 hover:bg-gray-700 text-gray-300 rounded text-[10px] flex items-center gap-1 px-1.5"
                       >
                         <Copy size={11} />
@@ -1657,16 +1573,10 @@ webView.evaluateJavascript("window.EasyLogNative.onBluetoothConnected('$carName'
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          handleDownloadAndroidFile(
-                            selectedCodeSnippet === 'receiver'
-                              ? 'CarBluetoothReceiver.kt'
-                              : selectedCodeSnippet === 'manifest'
-                              ? 'AndroidManifest.xml'
-                              : 'EasyLogTrackingService.kt',
-                            ANDROID_SNIPPETS[selectedCodeSnippet]
-                          )
-                        }
+                        onClick={() => {
+                          const { name, source } = ANDROID_FILES[selectedCodeSnippet];
+                          void handleDownload(name, source, 'text/plain;charset=utf-8', 'Ready for Android Studio.');
+                        }}
                         className="p-1 bg-gray-800 hover:bg-gray-700 text-gray-300 rounded text-[10px] flex items-center gap-1 px-1.5"
                       >
                         <Download size={11} />
