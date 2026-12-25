@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sendCalibrationReminderNotification, sendTripEndedNotification, sendTripStartedNotification, sendTripVerificationNotification } from '../../services/pushNotificationService';
+import { closeTripStartedNotification, sendCalibrationReminderNotification, sendTripEndedNotification, sendTripStartedNotification, sendTripVerificationNotification } from '../../services/pushNotificationService';
 import { useMemoryStorage } from '../support/local-storage';
 import { trip } from '../support/trip';
 
@@ -16,13 +16,22 @@ function useBrowser({ worker, permission = 'granted' }: { worker?: 'ready' | 'ne
   class Notification {
     static permission = permission;
     onclick!: (event: object) => void;
+    private alert: Alert;
     constructor(title: string, options: object) {
-      shown.page.push({ title, ...options, tap: () => this.onclick({ preventDefault() {} }) } as Alert);
+      this.alert = { title, ...options, tap: () => this.onclick({ preventDefault() {} }) } as Alert;
+      shown.page.push(this.alert);
     }
-    close() {}
+    close() {
+      shown.page = shown.page.filter((alert) => alert !== this.alert);
+    }
   }
-  const registration = { showNotification: async (title: string, options: object) => void shown.worker.push({ title, ...options } as Alert) };
-  const serviceWorker = worker && { ready: worker === 'ready' ? Promise.resolve(registration) : new Promise(() => {}) };
+  const registration = {
+    showNotification: async (title: string, options: object) => void shown.worker.push({ title, ...options } as Alert),
+    getNotifications: async ({ tag }: { tag: string }) =>
+      shown.worker.filter((alert) => alert.tag === tag).map((alert) => ({ close: () => void (shown.worker = shown.worker.filter((other) => other !== alert)) }))
+  };
+  const isReady = worker === 'ready';
+  const serviceWorker = worker && { ready: isReady ? Promise.resolve(registration) : new Promise(() => {}), getRegistration: async () => (isReady ? registration : undefined) };
   const window = { Notification, focus() {}, dispatchEvent: ({ type, detail }: CustomEvent) => opened.push([type, detail]) };
   for (const [name, value] of Object.entries({ window, Notification, navigator: { serviceWorker } })) {
     Object.defineProperty(globalThis, name, { configurable: true, value });
@@ -79,6 +88,30 @@ test('in a browser without service workers the page shows the alert, and a tap o
   await sendTripStartedNotification('ABC123');
   shown.page.forEach(({ tap }) => tap());
   assert.deepEqual(opened, [['open-verification-queue', { tripId: 't1' }], ['open-calibration-dialog', { vehicleReg: 'ABC123' }]]);
+});
+
+test('the alert about the start goes away with the trip, and the others stay', async () => {
+  for (const worker of ['ready', undefined] as const) {
+    const { shown } = useBrowser({ worker });
+    // An alert takes the place of the last one with the same tag
+    const onScreen = () => [...new Map([...shown.worker, ...shown.page].map(({ tag, title }) => [tag, title])).values()];
+    await sendTripStartedNotification('ABC123');
+    await sendTripVerificationNotification(saved);
+    await closeTripStartedNotification();
+    assert.deepEqual(onScreen(), ['🚗 Trip Logged: Needs Verification']);
+
+    // The trip ends before its alert is on the screen
+    void sendTripStartedNotification('NEW777');
+    await closeTripStartedNotification();
+    assert.deepEqual(onScreen(), ['🚗 Trip Logged: Needs Verification']);
+
+    // The next trip starts before that
+    void sendTripStartedNotification('NEW777');
+    const closed = closeTripStartedNotification();
+    await sendTripStartedNotification('ABC123');
+    await closed;
+    assert.deepEqual(onScreen(), ['🚗 Trip Logged: Needs Verification', '🚗 Trip Started for ABC123']);
+  }
 });
 
 test('the page shows the alert when the service worker does not get ready', async (t) => {

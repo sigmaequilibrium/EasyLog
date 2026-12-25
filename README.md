@@ -44,7 +44,7 @@ bun run test:browser    # builds the app and uses it like a driver
 gradle -p tests/android test    # tests the Kotlin files of the Android app
 ```
 
-The tests never contact an outside service. They use the ports 3310 and 3311. Set `TEST_PORT` to use another pair.
+The tests never contact an outside service. They use the ports 3310 to 3312. Set `TEST_PORT` to another first port if one of them is taken.
 
 The last command needs JDK 21 and Gradle 8.14, but no phone and no Android SDK. The first time, it downloads the code of Android 14.
 

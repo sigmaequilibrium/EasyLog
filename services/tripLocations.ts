@@ -1,5 +1,5 @@
 import { LocationPoint, Trip } from '../types';
-import { isPlaceholderAddress, reverseGeocode } from './gpsService';
+import { coordinateText, isPlaceholderAddress, reverseGeocode } from './gpsService';
 
 export type TripEnd = 'start' | 'end';
 
@@ -11,11 +11,29 @@ export const locationOf = (trip: Trip, end: TripEnd): LocationPoint | undefined 
   return { ...atReading, address: own?.address || atReading.address };
 };
 
+/** The app looks for a better address than an unnamed road, but it is one. The other placeholders say nothing about the place. */
+const isAddress = (address = ''): boolean => !isPlaceholderAddress(address) || /unnamed road/i.test(address);
+
+/** True when a place has coordinates or an address, and not only a text that stands in for them. */
+export const isKnownPlace = (place?: LocationPoint): place is LocationPoint => !!place?.latitude || isAddress(place?.address);
+
+/** Where a place is: its address, or its coordinates as long as nobody knows the address. Empty when nothing is known. */
+export const placeText = (place?: LocationPoint): string => {
+  if (isAddress(place?.address)) return place!.address!;
+  return place?.latitude ? coordinateText(place.latitude, place.longitude) : '';
+};
+
 /** The same trip with another address, and with other coordinates if there are any. */
 export const withAddress = (trip: Trip, end: TripEnd, address: string, coordinates?: Partial<LocationPoint> | null): Trip => {
   const location: LocationPoint = { latitude: 0, longitude: 0, ...locationOf(trip, end), ...coordinates, address };
   if (end === 'start') return { ...trip, startLocation: location, start: { ...trip.start, location } };
   return { ...trip, endLocation: location, ...(trip.end && { end: { ...trip.end, location } }) };
+};
+
+/** The same trip without the place where it starts or ends. */
+export const withoutPlace = (trip: Trip, end: TripEnd): Trip => {
+  if (end === 'start') return { ...trip, startLocation: undefined, start: { ...trip.start, location: undefined } };
+  return { ...trip, endLocation: undefined, ...(trip.end && { end: { ...trip.end, location: undefined } }) };
 };
 
 /** True when a trip has coordinates, but no address was found for them yet. */

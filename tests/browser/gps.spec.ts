@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { drive, positionsOf } from '../support/drive';
-import { expect, longStreet, runningTrip, test } from './app';
+import { dialog, downloadFrom, expect, longStreet, runningTrip, test } from './app';
 
 const way = drive([{ kmh: 60, metres: 1500 }, { kmh: 0, seconds: 25 }, { kmh: 50, metres: 1000 }, { kmh: 0, seconds: 5 }]); // 2.5 km and two times braking
 const [start] = positionsOf(way);
@@ -55,6 +55,24 @@ for (const [label, position] of [
     expect(Math.abs(distance / (way[59].driven / 1000) - 1)).toBeLessThan(0.02);
   });
 }
+
+test('a trip without any position has no addresses, in the logbook and in the CSV file', async ({ page, open }) => {
+  const app = await open({ trips: [] });
+  await page.getByRole('button', { name: /Start GPS Trip/ }).click();
+  await page.getByRole('button', { name: 'Start Live GPS Tracking' }).click();
+  await endButton(page).click();
+  await expect(page.getByText('The phone gave no position. Tap below to choose a street address.')).toBeVisible();
+  await page.getByRole('button', { name: 'Adjust' }).click();
+  await dialog(page).locator('input[type="number"]').fill('12');
+  await page.getByRole('button', { name: 'Save to Logbook' }).click();
+  await expect.poll(async () => (await app.stored('easylog_trips')).length).toBe(1);
+  const [saved] = await app.stored('easylog_trips');
+  expect(saved).toMatchObject({ distance: 12, end: { value: 12 } });
+  expect([saved.startLocation, saved.start.location, saved.endLocation]).toEqual([undefined, undefined, undefined]);
+  await page.getByRole('button', { name: 'Done' }).click();
+  const { text } = await downloadFrom(page, page.getByRole('button', { name: 'Export CSV' }));
+  expect(text).toContain('"GPS",,,,"completed"');
+});
 
 test('without a signal, a minute of driving asks the address services only a few times', async ({ page, open }) => {
   const unknown = { latitude: start.latitude, longitude: start.longitude, address: 'Resolving start address...' };

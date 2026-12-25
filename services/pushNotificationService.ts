@@ -184,6 +184,9 @@ export const openFromNotification = (target: NotificationTarget) => {
 const findServiceWorker = (): Promise<ServiceWorkerRegistration | void> =>
   Promise.race([navigator.serviceWorker?.ready, new Promise<void>((resolve) => setTimeout(resolve, 3000))]);
 
+// Without a service worker, the page shows the alerts itself. Then only the page can close them again.
+const shownByPage = new Map<string | undefined, Notification>();
+
 /**
  * Sends a generic notification with Service Worker fallback
  */
@@ -208,6 +211,7 @@ async function showSystemNotification(
     }
 
     const notification = new Notification(title, options);
+    shownByPage.set(options.tag, notification);
     notification.onclick = (event) => {
       event.preventDefault();
       openFromNotification(options.data);
@@ -258,6 +262,26 @@ export const sendTripVerificationNotification = async (
   return showSystemNotification(title, options);
 };
 
+const TRIP_STARTED = 'easylog-trip-started';
+
+/** The newest alert about a start. It can still be on its way. */
+let startAlert: Promise<boolean> | undefined;
+
+/** Takes the alert about the start away again. It says that a trip is running. */
+export const closeTripStartedNotification = async (): Promise<void> => {
+  const newest = startAlert;
+  await newest;
+  if (startAlert !== newest) return; // the next trip has started
+  try {
+    shownByPage.get(TRIP_STARTED)?.close();
+    const registration = await navigator.serviceWorker?.getRegistration();
+    const shown = await registration?.getNotifications({ tag: TRIP_STARTED });
+    shown?.forEach((notification) => notification.close());
+  } catch (e) {
+    console.warn('Could not close the alert about the start:', e);
+  }
+};
+
 /**
  * Sends a notification when a trip begins
  */
@@ -279,13 +303,14 @@ export const sendTripStartedNotification = async (
     body,
     icon: '/pwa-192x192.png',
     badge: '/apple-touch-icon.png',
-    tag: 'easylog-trip-started',
+    tag: TRIP_STARTED,
     renotify: true,
     silent: false,
     data: { url: '/', action: 'active_trip' }
   };
 
-  return showSystemNotification(title, options);
+  startAlert = showSystemNotification(title, options);
+  return startAlert;
 };
 
 /**

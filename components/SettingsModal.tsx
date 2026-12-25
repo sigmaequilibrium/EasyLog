@@ -186,7 +186,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [openGuideSection, setOpenGuideSection] = useState<string>('gps-tracking');
 
   // App Update Check State
-  const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'latest' | 'update-available' | 'offline'>('idle');
+  const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'latest' | 'update-available' | 'offline' | 'failed'>('idle');
   const [lastCheckTime, setLastCheckTime] = useState<string | null>(null);
 
   // Detect Locale
@@ -483,32 +483,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setUpdateStatus('checking');
 
     try {
-      if ('serviceWorker' in navigator) {
-        const registration = await navigator.serviceWorker.getRegistration();
-        if (registration) {
-          await registration.update();
-          // Check if there is a waiting worker
-          if (registration.waiting) {
-            setUpdateStatus('update-available');
-          } else {
-            // Emulate quick network handshake check
-            await new Promise((res) => setTimeout(res, 900));
-            setUpdateStatus('latest');
-          }
-        } else {
-          await new Promise((res) => setTimeout(res, 800));
-          setUpdateStatus('latest');
-        }
-      } else {
-        await new Promise((res) => setTimeout(res, 800));
-        setUpdateStatus('latest');
-      }
+      const registration = await navigator.serviceWorker?.getRegistration();
+      if (!registration) throw new Error('There is no service worker that could ask the server.');
+      await registration.update(); // fails when the server does not answer
+      setUpdateStatus(registration.installing || registration.waiting ? 'update-available' : 'latest');
+      setLastCheckTime(new Date().toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }));
     } catch (err) {
       console.warn('Update check failed:', err);
-      setUpdateStatus('latest');
+      setUpdateStatus('failed');
     }
-
-    setLastCheckTime(new Date().toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }));
   };
 
   const handleApplyUpdate = () => {
@@ -2660,6 +2643,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="bg-amber-50 border border-amber-200 text-amber-800 p-3 rounded-xl flex items-center space-x-2 text-xs font-semibold animate-fade-in">
                     <AlertCircle size={16} className="text-amber-600 shrink-0" />
                     <span>You are currently offline. Running seamlessly from offline cache.</span>
+                  </div>
+                )}
+
+                {updateStatus === 'failed' && (
+                  <div className="bg-amber-50 border border-amber-200 text-amber-800 p-3 rounded-xl flex items-center space-x-2 text-xs font-semibold animate-fade-in">
+                    <AlertCircle size={16} className="text-amber-600 shrink-0" />
+                    <span>Could not check for updates. Try again later.</span>
                   </div>
                 )}
 

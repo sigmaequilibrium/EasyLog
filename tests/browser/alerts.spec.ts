@@ -1,6 +1,6 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { positionsOf, straight } from '../support/drive';
-import { bluetooth, connect, dialog, disconnect, expect, longStreet, runningTrip, test, trip, wait } from './app';
+import { bluetooth, connect, dialog, disconnect, expect, longStreet, question, runningTrip, test, trip, wait } from './app';
 
 // The whole browser instead of its small test version, which shows no notifications
 test.use({ serviceWorkers: 'allow', channel: 'chromium', permissions: ['notifications'] });
@@ -42,26 +42,28 @@ test('the driver hears of the start and of the end of a drive, and a tap opens t
   await driveCar(page, app);
   await expect.poll(() => alerts(page)).toEqual([
     '🚗 Trip Logged: Needs Verification | 3 km (ABC123) completed. Tap to review Work vs Personal and add reason.',
-    started,
     `🛑 Trip Completed: 3 km | ${drive}. Recorded into your logbook.`
   ]);
   await tap(context, '🚗 Trip Logged');
   await expect(page.getByRole('heading', { name: /Trip Verification Queue/ })).toBeVisible();
-  expect(await alerts(page)).toHaveLength(2);
+  expect(await alerts(page)).toHaveLength(1);
 });
 
 test('the driver hears of a drive that still has to be saved', async ({ page, open }) => {
   const app = await open({ storage: { ...bluetooth({ autoEndTrip: false }), ...synchronized }, position: start, answer: longStreet });
   await driveCar(page, app);
-  await expect.poll(() => alerts(page)).toEqual([started, `🛑 Trip Completed: 3 km | ${drive}. Open the app to review and save it.`]);
+  await expect.poll(() => alerts(page)).toEqual([`🛑 Trip Completed: 3 km | ${drive}. Open the app to review and save it.`]);
   expect(await app.stored('easylog_trips')).toHaveLength(1);
 });
 
-test('the driver hears of a trip that starts by hand', async ({ page, open }) => {
+test('the driver hears of a trip that starts by hand, until it is discarded', async ({ page, open }) => {
   await open({ position: start, answer: longStreet });
   await page.getByRole('button', { name: /Start GPS Trip/ }).click();
   await page.getByRole('button', { name: 'Start Live GPS Tracking' }).click();
   await expect.poll(() => alerts(page)).toEqual([started]);
+  await page.getByTitle(/Discard/).first().click();
+  await question(page).getByRole('button', { name: 'Discard trip' }).click();
+  await expect.poll(() => alerts(page)).toEqual([]);
 });
 
 test('a trip with readings from the odometer needs verification, too', async ({ page, open }) => {

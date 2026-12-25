@@ -2,7 +2,7 @@ import { LocationPoint, Trip, TripStop } from '../types';
 import { CountedPlace, countFix, Fix, MAX_FIX_ACCURACY, metresBetween, RecentFixes } from './driveDistance';
 import { coordinateText, isPlaceholderAddress, MAX_PLACE_ACCURACY } from './gpsService';
 import { classifyTrip } from './locationConfigService';
-import { locationOf, withAddress } from './tripLocations';
+import { isKnownPlace, locationOf, withAddress, withoutPlace } from './tripLocations';
 import { DistanceUnit, fromKm, roundDistance, toKm } from './units';
 
 // What a running trip records: where it starts, how far it goes and which way it takes.
@@ -177,8 +177,10 @@ export const isFalseStart = (trip: Trip, stop: TripStop, unit: DistanceUnit): bo
 /** The trip as it ends at a stop. What was recorded after it, such as the walk from the car, does not belong to it. */
 export const endAt = (trip: Trip, stop: TripStop, unit: DistanceUnit): Trip => {
   const distance = roundDistance(fromKm(stop.km, unit));
+  // Without a position, a trip still has the text that said that the phone was looking for one
+  const recorded = isKnownPlace(locationOf(trip, 'start')) ? trip : withoutPlace(trip, 'start');
   return {
-    ...withoutRecording(trip),
+    ...withoutRecording(recorded),
     status: 'completed',
     distance,
     routeCoordinates: trip.routeCoordinates?.slice(0, stop.routePoints),

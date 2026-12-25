@@ -108,6 +108,7 @@ export const OdometerCalibrationModal: React.FC<OdometerCalibrationModalProps> =
       vehicle,
       parsedPhysicalOdo,
       currentAppOdo,
+      distanceUnit,
       photoUrl,
       notes
     );

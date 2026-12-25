@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { buildCsv } from '../../services/csvExport';
 import { financialYearStart, isInPeriod, localDay } from '../../services/dates';
 import { isCalibrationRecord } from '../../services/odometerCalibrationService';
-import type { Trip } from '../../types';
+import type { LocationPoint, Trip } from '../../types';
 import { trip } from '../support/trip';
 
 // The driver is in Sydney
@@ -36,6 +36,17 @@ describe('the CSV file', () => {
       assert.ok(row(trip('t1', { clientName: text })).includes(`,"'${text}",`), text);
     }
     assert.ok(row(trip('t1', { notes: 'Quote - 14 King St' })).endsWith(',"Quote - 14 King St"'));
+  });
+
+  test('a place has its address, or else its coordinates, and an unknown one stays empty', () => {
+    const cells = (startLocation?: LocationPoint, changes: Partial<Trip> = {}) => row(trip('t1', { startLocation, endLocation: undefined, ...changes })).match(/,"GPS",,(.*),"completed",/)![1];
+    const at = { latitude: 33.8, longitude: 151 };
+    assert.equal(cells({ ...at, address: '5 Smith St, Ryde NSW' }), '"5 Smith St, Ryde NSW",');
+    assert.equal(cells({ ...at, address: '' }), '"33.8000°, 151.0000°",');
+    assert.equal(cells({ latitude: 0, longitude: 0, address: 'Acquiring GPS location...' }), ',');
+    assert.equal(cells({ latitude: 0, longitude: 0, address: 'Unnamed Road, Dural NSW' }), '"Unnamed Road, Dural NSW",');
+    // Older trips have the coordinates only at the reading
+    assert.equal(cells(undefined, { end: { ...trip('t1').end!, location: { ...at, address: '7 Hill St, Ryde NSW' } } }), ',"7 Hill St, Ryde NSW"');
   });
 
   test('quotes and line breaks stay in their cell', () => {

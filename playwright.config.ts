@@ -15,7 +15,7 @@ export default defineConfig({
     isMobile: true,
     locale: 'en-AU',
     timezoneId: 'Australia/Sydney',
-    // The service worker would answer requests that the tests want to see. offline.spec.ts turns it on.
+    // The service worker would answer requests that the tests want to see. The tests that need it turn it on.
     serviceWorkers: 'block',
     // Nothing leaves this computer: requests to any other go to a proxy that does not exist
     proxy: { server: 'http://127.0.0.1:9', bypass: '127.0.0.1' },

@@ -18,7 +18,7 @@ import { ConfirmDialog, Question } from './components/ConfirmDialog';
 import { keepScreenOn, reverseGeocode, playTripStartTone, playTripEndTone, triggerHaptic, startBackgroundGpsKeepAlive, stopBackgroundGpsKeepAlive } from './services/gpsService';
 import { getStoredBluetoothConfig, saveBluetoothConfig, STORAGE_KEY_PASSENGER_MODE, syncWithNativeAndroidBridge, getTripTypeForVehicle, getVehicleForBluetoothDevice, STORAGE_KEY_BT_CONFIG, renameBluetoothVehicle } from './services/bluetoothService';
 import { getVehicleCalibrationStatus, getOverdueVehicles, renameCalibratedVehicle } from './services/odometerCalibrationService';
-import { openFromNotification, sendCalibrationReminderNotification, sendTripEndedNotification, sendTripStartedNotification, sendTripVerificationNotification } from './services/pushNotificationService';
+import { closeTripStartedNotification, openFromNotification, sendCalibrationReminderNotification, sendTripEndedNotification, sendTripStartedNotification, sendTripVerificationNotification } from './services/pushNotificationService';
 import { classifyTrip, evaluateTripPurpose, getStoredHomeWorkConfig } from './services/locationConfigService';
 import { CarFront, Play, Square, Briefcase, Settings as SettingsIcon, X, CheckCircle2, User, ExternalLink, AlertCircle, AlertTriangle, Zap, ArrowRight, CornerDownRight, HardDrive, Navigation, Camera, Bluetooth, Shield, UserX, Radio, Map, BookOpen, Info, FileCheck, Clock, Gauge } from 'lucide-react';
 import { saveSnapshotToFolder, checkDirectoryConnection, listExternalBackups, loadBackupFile, connectDirectory, getConnectedFolderName, disconnectDirectory } from './services/storageService';
@@ -29,7 +29,7 @@ import { addNativeDrives } from './services/nativeTrips';
 import { MAX_FIX_ACCURACY, NO_FIXES } from './services/driveDistance';
 import { connectCar, finishTrip, fixFrom, isExactPlace, isFalseStart, lastPlaceOf, nextPlace, recordAndroidDistance, recordFix, stopNow, takeOverCarTrip, withCarGone, withoutRecording } from './services/liveTrip';
 import { clearPhotos } from './services/photoStore';
-import { fillMissingAddresses, findAddresses, findMissingAddresses, FoundAddresses, isMissingAddress } from './services/tripLocations';
+import { fillMissingAddresses, findAddresses, findMissingAddresses, isMissingAddress } from './services/tripLocations';
 import { buildCsv } from './services/csvExport';
 import { financialYearStart, isInPeriod, localDay } from './services/dates';
 import { downloadFile } from './services/download';
@@ -426,15 +426,15 @@ export default function App() {
   useEffect(() => {
     let isCancelled = false;
     const repairHistoryAddresses = async () => {
-      const found: Record<string, FoundAddresses> = {};
-      await Promise.all(
-        logbook.get().trips.map(async (trip) => {
-          const addresses = await findMissingAddresses(trip);
-          if (addresses) found[trip.id] = addresses;
-        })
-      );
-      if (!isCancelled && Object.keys(found).length > 0) {
-        logbook.change(({ trips }) => ({ trips: trips.map(trip => (found[trip.id] ? fillMissingAddresses(trip, found[trip.id]) : trip)) }));
+      const incomplete = logbook.get().trips.filter(trip => isMissingAddress(trip, 'start') || isMissingAddress(trip, 'end'));
+      // One trip after another, to go easy on the free address services. After three without an answer there is no signal.
+      let unanswered = 0;
+      for (const trip of incomplete) {
+        const found = await findMissingAddresses(trip);
+        if (isCancelled) return;
+        if (found) logbook.change(({ trips }) => ({ trips: trips.map(newest => (newest.id === trip.id ? fillMissingAddresses(newest, found) : newest)) }));
+        unanswered = found ? 0 : unanswered + 1;
+        if (unanswered === 3) return;
       }
     };
 
@@ -454,6 +454,12 @@ export default function App() {
   useEffect(() => {
     if (isGpsTripRunning && keepScreenAwake) return keepScreenOn(setIsWakeLockActive);
   }, [isGpsTripRunning, keepScreenAwake]);
+
+  // The alert about the start says that the app is tracking, so it goes when the trip has ended
+  const isTracking = isGpsTripRunning && !showGpsEnd;
+  useEffect(() => {
+    if (!isTracking) void closeTripStartedNotification();
+  }, [isTracking]);
 
   // Real-time GPS Tracking Watcher Effect. The trip itself holds how far it is counted, so this can start again at any time.
   useEffect(() => {

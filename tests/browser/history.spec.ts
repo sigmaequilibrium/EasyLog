@@ -97,6 +97,30 @@ test('looking up all missing addresses saves every one of them', async ({ page, 
   expect(addresses).toEqual([1, 2, 3].map((n) => expect.stringContaining(`${n} Pacific Hwy`)));
 });
 
+test('at the start, the app looks up missing addresses one trip after another, and gives up without a signal', async ({ page, open }) => {
+  const trips = [1, 2, 3, 4, 5].map((n) => trip(`t${n}`, { endLocation: { latitude: -33.7 - n / 100, longitude: 151.1, address: `${-33.7 - n / 100}°, 151.1000°` } }));
+  let [hasSignal, running, most] = [false, 0, 0];
+  const app = await open({
+    trips,
+    answer: async (url) => {
+      if (!hasSignal || url.host !== 'geocode.arcgis.com') return undefined;
+      most = Math.max(most, ++running);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      running--;
+      return { address: { Address: '5 Pacific Hwy', Neighborhood: 'Hornsby', RegionAbbr: 'NSW' } };
+    }
+  });
+  const asked = (host: string) => app.requests.filter(({ url }) => url.host === host).length;
+  await expect.poll(() => asked('api.bigdatacloud.net')).toBe(3); // the last service that is asked
+  await page.waitForTimeout(300);
+  expect(asked('geocode.arcgis.com')).toBe(3);
+
+  hasSignal = true;
+  await page.reload();
+  await expect.poll(async () => (await app.stored('easylog_trips')).map((item: any) => item.endLocation.address)).toEqual(Array(5).fill('5 Pacific Hwy, Hornsby NSW'));
+  expect(most).toBe(1);
+});
+
 test('a drive for a client called "A1 Calibration" counts', async ({ page, open }) => {
   await open({ trips: [trip('t2', { clientName: 'A1 Calibration Pty Ltd', distance: 42 }), trip('t1', { tripType: 'personal' })] });
   await expect(summary(page, 'Total Km')).toHaveText('52');

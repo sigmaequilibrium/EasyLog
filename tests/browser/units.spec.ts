@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, question, runningTrip, summary, test, trip } from './app';
+import { dialog, expect, question, runningTrip, summary, test, trip } from './app';
 
 const trips = [
   trip('t2', { start: { value: 45300, timestamp: '2026-12-21T09:00:00+11:00' }, end: { value: 45312, timestamp: '2026-12-21T09:20:00+11:00' }, distance: 12.3 }),
@@ -42,6 +42,20 @@ test('a running trip is converted as well', async ({ page, open }) => {
   await page.getByRole('button', { name: 'Adjust' }).click();
   await page.locator('input[type="number"]').fill('28100');
   await expect(page.getByText('7.8 mi')).toBeVisible();
+});
+
+test('the note of a calibration has the unit of the logbook', async ({ page, open }) => {
+  const app = await open({ storage: { easylog_unit: 'mi', easylog_vehicles: ['ABC123', 'NEW777'] } });
+  for (const [car, reading] of [['ABC123', '45220'], ['NEW777', '5000']]) {
+    await page.getByTitle(/calibrat/i).first().click();
+    await dialog(page).getByRole('combobox').selectOption(car);
+    await dialog(page).locator('input[type="number"]').fill(reading);
+    await page.getByRole('button', { name: /Confirm Calibration/ }).click();
+    await page.reload(); // closes the message in front of the button
+  }
+  const [first, second] = await app.stored('easylog_trips');
+  expect(first.notes).toContain('Starting at 5,000 mi (');
+  expect(second.notes).toContain('aligned +10 mi vs');
 });
 
 test('switching to miles can keep the numbers', async ({ page, open }) => {

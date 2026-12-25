@@ -162,6 +162,7 @@ export function recordVehicleCalibration(
  * @param vehicleReg Registration number
  * @param physicalDashboardReading The actual verified odometer number from physical cluster
  * @param currentAppOdometer The app's prior estimated odometer reading
+ * @param distanceUnit The unit of both readings, for the note
  * @param imageUrl Photo of the odometer cluster (ATO evidentiary substantiation)
  * @param notes Notes or reason (e.g., Monthly calibration, Service invoice align)
  */
@@ -169,6 +170,7 @@ export function createAtoCalibrationTrip(
   vehicleReg: string,
   physicalDashboardReading: number,
   currentAppOdometer: number,
+  distanceUnit: 'km' | 'mi',
   imageUrl?: string,
   notes?: string
 ): Trip {
@@ -184,10 +186,10 @@ export function createAtoCalibrationTrip(
 
   let compliantNote = notes?.trim() || (isInitial ? 'Initial Odometer Calibration Baseline' : 'ATO Monthly Odometer Calibration & Cluster Alignment');
   if (isInitial) {
-    compliantNote = `Initial Odometer Baseline Calibration: Starting at ${physicalDashboardReading.toLocaleString()} km (Odometer baseline set; not counted as driving distance)`;
+    compliantNote = `Initial Odometer Baseline Calibration: Starting at ${physicalDashboardReading.toLocaleString()} ${distanceUnit} (Odometer baseline set; not counted as driving distance)`;
   } else if (drift !== 0) {
     const sign = drift > 0 ? `+${drift}` : `${drift}`;
-    compliantNote += ` (Dashboard cluster aligned ${sign} km vs GPS estimate. Baseline synchronized; calibration kept separate from driving travel)`;
+    compliantNote += ` (Dashboard cluster aligned ${sign} ${distanceUnit} vs GPS estimate. Baseline synchronized; calibration kept separate from driving travel)`;
   } else {
     compliantNote += ' (Dashboard verified: 100% exact match with GPS estimate)';
   }
@@ -231,6 +233,7 @@ export function createAtoCalibrationTrip(
  * @param vehicleReg The vehicle registration number
  * @param photoOdoValue The exact odometer reading evidenced by the photo
  * @param lastRecordedEndOdo The end odometer from the previous completed trip for this vehicle
+ * @param distanceUnit The unit of both readings, for the note
  * @param photoImageUrl The image evidence from the camera scan (optional)
  * @returns An ATO calibration Trip record if drift was adjusted, or null if already 100% aligned
  */
@@ -238,6 +241,7 @@ export function processSilentPhotoCalibration(
   vehicleReg: string,
   photoOdoValue: number,
   lastRecordedEndOdo: number | null,
+  distanceUnit: 'km' | 'mi',
   photoImageUrl?: string
 ): Trip | null {
   const regUpper = vehicleReg.toUpperCase();
@@ -259,7 +263,7 @@ export function processSilentPhotoCalibration(
 
   // Create an automatic recalibration alignment entry to adjust previous end trip to actual photo reading
   const sign = drift > 0 ? `+${drift}` : `${drift}`;
-  const notes = `ATO Auto-Recalibration: Aligned previous trip end (${lastRecordedEndOdo}) to photo-verified start (${photoOdoValue}). Drift: ${sign} km. Baseline synced (separated from travel distance).`;
+  const notes = `ATO Auto-Recalibration: Aligned previous trip end (${lastRecordedEndOdo}) to photo-verified start (${photoOdoValue}). Drift: ${sign} ${distanceUnit}. Baseline synced (separated from travel distance).`;
 
   const calibrationTrip: Trip = {
     id: crypto.randomUUID(),

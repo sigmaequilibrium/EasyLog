@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { dialog, expect, runningTrip, summary, test, trip } from './app';
 
 const penrith = trip('t1', {
@@ -39,6 +39,25 @@ test('the map shows start and destination when its box gets its height late', as
   });
   await openMap(page);
   await expect.poll(() => pinsInView(page)).toBe(2);
+});
+
+test('the popups show the text of a trip as it is, and run none of it', async ({ page, open }) => {
+  const code = `<img src=x onerror="document.title='ran'">`;
+  const { startLocation, endLocation } = penrith;
+  await open({ trips: [{ ...penrith, clientName: `Smith ${code}`, startLocation: { ...startLocation!, address: `Home ${code}` }, endLocation: { ...endLocation!, address: `Site ${code}` } }] });
+  await openMap(page);
+  const says = async (pin: Locator, text: string) => {
+    await pin.dispatchEvent('click'); // a button of the map can cover it
+    await expect(page.locator('.leaflet-popup-content').last()).toHaveText(text); // the one before fades out
+  };
+  const [pins, circles] = [page.locator('.leaflet-marker-icon'), page.locator('path.leaflet-interactive')];
+  await says(pins.first(), `Trip StartHome ${code}Odo: 45,200 km`);
+  await says(pins.last(), `DestinationSite ${code}Odo: 45,210 km`);
+  await page.getByRole('button', { name: 'All Trips' }).click();
+  await expect(circles).toHaveCount(2);
+  await says(circles.first(), `WORK TripHome ${code}52 km`);
+  await says(circles.last(), `Smith ${code}Site ${code}`);
+  await expect(page).not.toHaveTitle('ran');
 });
 
 test('the map opens in front of the verification queue', async ({ page, open }) => {

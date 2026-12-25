@@ -40,6 +40,14 @@ if (typeof window !== 'undefined' && L && L.DomUtil && !((L.DomUtil as any)._saf
   (L.DomUtil as any)._safeGetPositionPatched = true;
 }
 
+/** What a popup of the map says. The entries of a trip go in as text, so that none of them can run as HTML. */
+const popup = (title: string, ...lines: (string | undefined)[]): HTMLElement => {
+  const content = document.createElement('div');
+  content.appendChild(document.createElement('b')).textContent = title;
+  for (const line of lines) if (line) content.append(document.createElement('br'), line);
+  return content;
+};
+
 interface TripMapModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -325,7 +333,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
           icon: createPin('#10b981', '🟢 Start')
         })
           .addTo(markersLayer)
-          .bindPopup(`<b>Trip Start</b><br>${trip.startLocation?.address || 'Start Location'}<br>Odo: ${formatDistance(trip.start.value)} ${distanceUnit}`);
+          .bindPopup(popup('Trip Start', trip.startLocation?.address || 'Start Location', `Odo: ${formatDistance(trip.start.value)} ${distanceUnit}`));
       }
 
       // End Marker
@@ -335,7 +343,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
           icon: createPin('#f43f5e', '🔴 Destination')
         })
           .addTo(markersLayer)
-          .bindPopup(`<b>Destination</b><br>${trip.endLocation?.address || 'End Location'}<br>Odo: ${trip.end?.value ? formatDistance(trip.end.value) : 'N/A'} ${distanceUnit}`);
+          .bindPopup(popup('Destination', trip.endLocation?.address || 'End Location', `Odo: ${trip.end?.value ? formatDistance(trip.end.value) : 'N/A'} ${distanceUnit}`));
       }
 
       // Draw Route Polyline (Actual Road Route)
@@ -387,7 +395,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
             color: t.tripType === 'personal' ? '#10b981' : '#4f46e5',
             fillColor: t.tripType === 'personal' ? '#34d399' : '#818cf8',
             fillOpacity: 0.8
-          }).addTo(markersLayer).bindPopup(`<b>${(t.tripType || 'work').toUpperCase()} Trip</b><br>${t.startLocation?.address || ''}<br>${formatDistance(t.distance || 0)} ${distanceUnit}`);
+          }).addTo(markersLayer).bindPopup(popup(`${(t.tripType || 'work').toUpperCase()} Trip`, t.startLocation?.address, `${formatDistance(t.distance || 0)} ${distanceUnit}`));
         }
 
         if (eLat && eLon) {
@@ -397,7 +405,7 @@ export const TripMapModal: React.FC<TripMapModalProps> = ({
             color: '#f43f5e',
             fillColor: '#fb7185',
             fillOpacity: 0.8
-          }).addTo(markersLayer).bindPopup(`<b>${t.clientName || 'Destination'}</b><br>${t.endLocation?.address || ''}`);
+          }).addTo(markersLayer).bindPopup(popup(t.clientName || 'Destination', t.endLocation?.address));
         }
       });
 

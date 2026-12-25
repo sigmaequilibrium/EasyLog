@@ -6,7 +6,7 @@ import { predictTripTag, TripPrediction } from '../services/predictiveTaggingSer
 import { getEnabledTripReasons } from '../services/tripReasonsService';
 import { evaluateTripPurpose } from '../services/locationConfigService';
 import { endAt } from '../services/liveTrip';
-import { fillMissingAddresses, findAddresses, findMissingAddresses, locationOf, TripEnd, withAddress, withAddresses } from '../services/tripLocations';
+import { fillMissingAddresses, findAddresses, findMissingAddresses, isMissingAddress, locationOf, TripEnd, withAddress, withAddresses } from '../services/tripLocations';
 import { formatDistance, roundDistance } from '../services/units';
 import { AddressChooserModal } from './AddressChooserModal';
 
@@ -262,7 +262,9 @@ export const GpsEndModal: React.FC<GpsEndModalProps> = ({
                   <span>Missing Street Address</span>
                 </div>
                 <p className="text-[10.5px] text-amber-800 leading-snug">
-                  GPS coordinates were saved, but street address hasn't been identified. Tap below to choose a street address or re-query coordinates.
+                  {isMissingAddress(ended, 'start') || isMissingAddress(ended, 'end')
+                    ? "GPS coordinates were saved, but street address hasn't been identified. Tap below to choose a street address or re-query coordinates."
+                    : 'The phone gave no position. Tap below to choose a street address.'}
                 </p>
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {(!startAddress || isPlaceholderAddress(startAddress)) && (

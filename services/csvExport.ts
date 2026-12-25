@@ -1,5 +1,6 @@
 import { Trip } from '../types';
 import { isCalibrationRecord } from './odometerCalibrationService';
+import { locationOf, placeText } from './tripLocations';
 import { DistanceUnit, roundDistance, totalDistance } from './units';
 
 export interface CsvOptions {
@@ -72,8 +73,8 @@ export function buildCsv({ periodTrips, rows, unit, startDate, endDate, vehicle,
         isCalibration ? 'calibration_baseline' : (trip.tripType || 'work'),
         `"${modeLabel}"`,
         textCell(trip.clientName),
-        textCell(trip.startLocation?.address),
-        textCell(trip.endLocation?.address),
+        textCell(placeText(locationOf(trip, 'start'))),
+        textCell(placeText(locationOf(trip, 'end'))),
         `"${trip.status}"`,
         isCalibration ? textCell(`[CALIBRATION SYNC] ${trip.notes ?? ''}`) : textCell(trip.notes) || '""'
       ].join(',');
