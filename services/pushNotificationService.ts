@@ -1,4 +1,6 @@
 import { Trip } from '../types';
+import { isPlaceholderAddress } from './gpsService';
+import { formatDistance } from './units';
 
 const STORAGE_KEY_PUSH_ENABLED = 'easylog_push_enabled';
 const STORAGE_KEY_PUSH_PREFERENCES = 'easylog_push_preferences';
@@ -158,13 +160,36 @@ const triggerOpenVerificationQueue = (tripId?: string) => {
   }
 };
 
+/** What a notification is about. `url` opens the app there when it is closed. */
+interface NotificationTarget {
+  url: string;
+  action: 'open_verification' | 'open_calibration' | 'active_trip' | 'review_trip';
+  tripId?: string;
+  vehicleReg?: string;
+}
+
+type AlertOptions = NotificationOptions & { renotify?: boolean; data: NotificationTarget };
+
+/**
+ * Opens what the driver has tapped. The service worker sends the data of the notification to an open app,
+ * see public/notification-click.js.
+ */
+export const openFromNotification = (target: NotificationTarget) => {
+  if (target.action === 'open_verification') triggerOpenVerificationQueue(target.tripId);
+  else if (target.action === 'open_calibration') triggerOpenCalibrationDialog(target.vehicleReg);
+  else window.focus();
+};
+
+// On the first visit, the service worker takes a moment. One that does not get ready must not hold up the alert.
+const findServiceWorker = (): Promise<ServiceWorkerRegistration | void> =>
+  Promise.race([navigator.serviceWorker?.ready, new Promise<void>((resolve) => setTimeout(resolve, 3000))]);
+
 /**
  * Sends a generic notification with Service Worker fallback
  */
 async function showSystemNotification(
   title: string,
-  options: NotificationOptions & { renotify?: boolean; data?: any },
-  onClick?: () => void
+  options: AlertOptions
 ): Promise<boolean> {
   const status = getNotificationStatus();
   if (!status.supported || !status.enabled || status.permission !== 'granted') {
@@ -172,26 +197,20 @@ async function showSystemNotification(
   }
 
   try {
-    if ('serviceWorker' in navigator) {
-      try {
-        const registration = await navigator.serviceWorker.ready;
-        if (registration && 'showNotification' in registration) {
-          await registration.showNotification(title, options);
-          return true;
-        }
-      } catch (swErr) {
-        console.warn('Service worker showNotification failed, using fallback:', swErr);
+    try {
+      const registration = await findServiceWorker();
+      if (registration) {
+        await registration.showNotification(title, options);
+        return true;
       }
+    } catch (swErr) {
+      console.warn('Service worker showNotification failed, using fallback:', swErr);
     }
 
     const notification = new Notification(title, options);
     notification.onclick = (event) => {
       event.preventDefault();
-      if (onClick) {
-        onClick();
-      } else {
-        triggerOpenVerificationQueue(options.data?.tripId);
-      }
+      openFromNotification(options.data);
       notification.close();
     };
 
@@ -215,14 +234,14 @@ export const sendTripVerificationNotification = async (
     return false;
   }
 
-  const dist = trip.distance ? `${trip.distance} ${distanceUnit}` : `Trip`;
+  const dist = trip.distance ? `${formatDistance(trip.distance)} ${distanceUnit}` : `Trip`;
   const vehicle = trip.registrationNumber ? ` (${trip.registrationNumber})` : '';
   const countNotice = pendingCount && pendingCount > 1 ? ` • ${pendingCount} trips awaiting review` : '';
 
   const title = `🚗 Trip Logged: Needs Verification`;
   const body = `${dist}${vehicle} completed. Tap to review Work vs Personal and add reason.${countNotice}`;
 
-  const options: NotificationOptions & { renotify?: boolean } = {
+  const options: AlertOptions = {
     body,
     icon: '/pwa-192x192.png',
     badge: '/apple-touch-icon.png',
@@ -230,13 +249,13 @@ export const sendTripVerificationNotification = async (
     renotify: true,
     silent: false,
     data: {
-      url: '/',
+      url: '/?action=verify_trips',
       action: 'open_verification',
       tripId: trip.id
     }
   };
 
-  return showSystemNotification(title, options, () => triggerOpenVerificationQueue(trip.id));
+  return showSystemNotification(title, options);
 };
 
 /**
@@ -256,7 +275,7 @@ export const sendTripStartedNotification = async (
   const title = `🚗 Trip Started${vehicleLabel}`;
   const body = `${modeLabel}. Keeping accurate records for your tax logbook.`;
 
-  const options: NotificationOptions & { renotify?: boolean } = {
+  const options: AlertOptions = {
     body,
     icon: '/pwa-192x192.png',
     badge: '/apple-touch-icon.png',
@@ -270,30 +289,32 @@ export const sendTripStartedNotification = async (
 };
 
 /**
- * Sends a notification when a trip ends
+ * Sends a notification when a trip ends. With `isSaved` false, the driver still has to save it.
  */
 export const sendTripEndedNotification = async (
-  distance: number,
+  trip: Trip,
   distanceUnit: 'km' | 'mi' = 'km',
-  vehicle?: string
+  isSaved = true
 ): Promise<boolean> => {
   const prefs = getNotificationPreferences();
   if (!prefs.notifyTripEnded) {
     return false;
   }
 
-  const vehicleLabel = vehicle ? ` (${vehicle})` : '';
-  const title = `🛑 Trip Completed: ${distance} ${distanceUnit}`;
-  const body = `Vehicle${vehicleLabel} drive finished. Recorded into your logbook.`;
+  const minutes = Math.round((Date.parse(trip.end!.timestamp) - Date.parse(trip.start.timestamp)) / 60_000);
+  const address = trip.endLocation?.address;
+  const facts = [trip.registrationNumber, `${Math.max(1, minutes)} min`, !isPlaceholderAddress(address) && `to ${address}`];
+  const title = `🛑 Trip Completed: ${formatDistance(trip.distance || 0)} ${distanceUnit}`;
+  const body = `${facts.filter(Boolean).join(', ')}. ${isSaved ? 'Recorded into your logbook.' : 'Open the app to review and save it.'}`;
 
-  const options: NotificationOptions & { renotify?: boolean } = {
+  const options: AlertOptions = {
     body,
     icon: '/pwa-192x192.png',
     badge: '/apple-touch-icon.png',
     tag: 'easylog-trip-ended',
     renotify: true,
     silent: false,
-    data: { url: '/', action: 'review_trip' }
+    data: isSaved ? { url: '/?action=verify_trips', action: 'open_verification', tripId: trip.id } : { url: '/', action: 'review_trip' }
   };
 
   return showSystemNotification(title, options);
@@ -329,7 +350,7 @@ export const sendCalibrationReminderNotification = async (
   const title = `⚠️ ATO Odometer Calibration Due`;
   const body = `${vehicleReg.toUpperCase()}: Monthly calibration required to maintain compliant logbook records. Tap to verify dashboard odometer.${overdueNotice}`;
 
-  const options: NotificationOptions & { renotify?: boolean } = {
+  const options: AlertOptions = {
     body,
     icon: '/pwa-192x192.png',
     badge: '/apple-touch-icon.png',
@@ -337,13 +358,13 @@ export const sendCalibrationReminderNotification = async (
     renotify: true,
     silent: false,
     data: {
-      url: '/',
+      url: `/?action=calibrate&vehicle=${encodeURIComponent(vehicleReg)}`,
       action: 'open_calibration',
       vehicleReg
     }
   };
 
-  return showSystemNotification(title, options, () => triggerOpenCalibrationDialog(vehicleReg));
+  return showSystemNotification(title, options);
 };
 
 /**
@@ -361,7 +382,8 @@ export const sendTestNotification = async (
       icon: '/pwa-192x192.png',
       badge: '/apple-touch-icon.png',
       tag: 'easylog-test-started',
-      renotify: true
+      renotify: true,
+      data: { url: '/', action: 'active_trip' }
     });
   }
 
@@ -373,52 +395,35 @@ export const sendTestNotification = async (
       icon: '/pwa-192x192.png',
       badge: '/apple-touch-icon.png',
       tag: 'easylog-test-ended',
-      renotify: true
+      renotify: true,
+      data: { url: '/?action=verify_trips', action: 'open_verification' }
     });
   }
 
   if (type === 'calibration') {
     const title = `⚠️ Test: ATO Calibration Reminder`;
     const body = `ABC-123: Monthly odometer calibration is due. Tap to align physical dashboard with logbook.`;
-    return showSystemNotification(
-      title,
-      {
-        body,
-        icon: '/pwa-192x192.png',
-        badge: '/apple-touch-icon.png',
-        tag: 'easylog-test-calibration',
-        renotify: true,
-        data: { vehicleReg: 'ABC-123' }
-      },
-      () => triggerOpenCalibrationDialog('ABC-123')
-    );
+    return showSystemNotification(title, {
+      body,
+      icon: '/pwa-192x192.png',
+      badge: '/apple-touch-icon.png',
+      tag: 'easylog-test-calibration',
+      renotify: true,
+      data: { url: '/?action=calibrate', action: 'open_calibration' } // for the driver's first car, because ABC-123 is a sample
+    });
   }
-
-  const mockTrip: Trip = {
-    id: 'test-trip',
-    start: { value: 50000, timestamp: new Date().toISOString() },
-    end: { value: 50015, timestamp: new Date().toISOString() },
-    distance: 15,
-    status: 'completed',
-    verificationStatus: 'pending',
-    registrationNumber: 'TEST-CAR'
-  };
 
   const title = `🚗 Test: Trip Logged (Needs Verification)`;
   const body = `15.0 ${distanceUnit} (TEST-CAR) completed. Tap to review Work vs Personal and add reason.`;
 
-  return showSystemNotification(
-    title,
-    {
-      body,
-      icon: '/pwa-192x192.png',
-      badge: '/apple-touch-icon.png',
-      tag: 'easylog-test-verification',
-      renotify: true,
-      data: { tripId: mockTrip.id }
-    },
-    () => triggerOpenVerificationQueue(mockTrip.id)
-  );
+  return showSystemNotification(title, {
+    body,
+    icon: '/pwa-192x192.png',
+    badge: '/apple-touch-icon.png',
+    tag: 'easylog-test-verification',
+    renotify: true,
+    data: { url: '/?action=verify_trips', action: 'open_verification' }
+  });
 };
 
 /**

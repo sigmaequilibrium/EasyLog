@@ -18,7 +18,7 @@ import { ConfirmDialog, Question } from './components/ConfirmDialog';
 import { keepScreenOn, reverseGeocode, playTripStartTone, playTripEndTone, triggerHaptic, startBackgroundGpsKeepAlive, stopBackgroundGpsKeepAlive } from './services/gpsService';
 import { getStoredBluetoothConfig, saveBluetoothConfig, STORAGE_KEY_PASSENGER_MODE, syncWithNativeAndroidBridge, getTripTypeForVehicle, getVehicleForBluetoothDevice, STORAGE_KEY_BT_CONFIG, renameBluetoothVehicle } from './services/bluetoothService';
 import { getVehicleCalibrationStatus, getOverdueVehicles, renameCalibratedVehicle } from './services/odometerCalibrationService';
-import { sendCalibrationReminderNotification } from './services/pushNotificationService';
+import { openFromNotification, sendCalibrationReminderNotification, sendTripEndedNotification, sendTripStartedNotification, sendTripVerificationNotification } from './services/pushNotificationService';
 import { classifyTrip, evaluateTripPurpose, getStoredHomeWorkConfig } from './services/locationConfigService';
 import { CarFront, Play, Square, Briefcase, Settings as SettingsIcon, X, CheckCircle2, User, ExternalLink, AlertCircle, AlertTriangle, Zap, ArrowRight, CornerDownRight, HardDrive, Navigation, Camera, Bluetooth, Shield, UserX, Radio, Map, BookOpen, Info, FileCheck, Clock, Gauge } from 'lucide-react';
 import { saveSnapshotToFolder, checkDirectoryConnection, listExternalBackups, loadBackupFile, connectDirectory, getConnectedFolderName, disconnectDirectory } from './services/storageService';
@@ -596,7 +596,9 @@ export default function App() {
       routeCoordinates: isExactPlace(data.startLocation) ? [[data.startLocation.latitude, data.startLocation.longitude]] : []
     };
 
-    if (!startTrip(classifyTrip(newTrip))) {
+    if (startTrip(classifyTrip(newTrip))) {
+      sendTripStartedNotification(data.vehicle);
+    } else {
       const running = logbook.get().activeTrip;
       if (running?.triggerSource !== 'bluetooth') {
         showNotification("A trip is running already.", "error");
@@ -652,7 +654,7 @@ export default function App() {
     setLastFinishedTrip(tripToSave);
     setShowSuccessModal(true);
     showNotification(`Trip saved (${tripToSave.distance} ${distanceUnit}) — added to verification queue`, "success");
-    void findAddressesLater(tripToSave);
+    void announceTrip(tripToSave);
     return true;
   };
 
@@ -664,6 +666,27 @@ export default function App() {
       const filled = fillMissingAddresses(newest, found);
       return newest.verificationStatus === 'pending' ? classifyTrip(filled) : filled;
     }, true);
+  };
+
+  /** An alert names the destination if its address is found soon. */
+  const waitForAddress = <T,>(lookup: Promise<T>): Promise<T | void> =>
+    Promise.race([lookup, new Promise<void>(resolve => setTimeout(resolve, 5000))]);
+
+  /** Sends the alerts about a trip that is in the logbook now. */
+  const announceTrip = async (trip: Trip) => {
+    await waitForAddress(findAddressesLater(trip));
+    const { trips, unit } = logbook.get();
+    const saved = trips.find(({ id }) => id === trip.id);
+    if (!saved) return;
+    if (saved.trackingMode === 'gps') await sendTripEndedNotification(saved, unit);
+    const pending = trips.filter(({ verificationStatus }) => verificationStatus === 'pending');
+    if (pending.includes(saved)) await sendTripVerificationNotification(saved, unit, pending.length);
+  };
+
+  /** Sends the alert about a trip that has ended, but that the driver still has to save. */
+  const announceReview = async (trip: Trip) => {
+    const found = await waitForAddress(findMissingAddresses(trip));
+    await sendTripEndedNotification(found ? fillMissingAddresses(trip, found) : trip, distanceUnit, false);
   };
 
   const handlePassengerModeToggle = (val: boolean) => {
@@ -738,6 +761,7 @@ export default function App() {
     }
     handleGpsEndTrigger();
     showNotification("🚗 Car Disconnected — Review and save your trip", "success");
+    void announceReview(finishTrip(running, stop, distanceUnit));
     remindOfCalibration(running.registrationNumber, false);
   };
 
@@ -806,6 +830,7 @@ export default function App() {
     playTripStartTone();
     triggerHaptic('start');
 
+    sendTripStartedNotification(targetVehicle);
     const deviceName = match?.matchedMapping.deviceName || triggeredByDevice;
     const devLabel = deviceName ? ` (${deviceName})` : '';
     showNotification(`🚗 Connected to Car${devLabel}! Auto-tracking started for ${targetVehicle}`, "success");
@@ -994,6 +1019,7 @@ export default function App() {
       // Trigger Success Modal / Chain Trip
       setLastFinishedTrip(completedTrip);
       setShowSuccessModal(true);
+      void announceTrip(completedTrip);
     }
   };
 
@@ -1386,6 +1412,12 @@ export default function App() {
         setTimeout(() => {
           setIsVerificationModalOpen(true);
         }, 500);
+      } else if (action === 'calibrate') {
+        hasProcessedUrlAction.current = true;
+        window.history.replaceState({}, document.title, window.location.pathname);
+        setTimeout(() => {
+          latest.current.openCalibration(vehicleParam || undefined);
+        }, 500);
       }
     }
 
@@ -1400,6 +1432,12 @@ export default function App() {
 
     window.addEventListener('open-verification-queue', handleOpenVerification);
     window.addEventListener('open-calibration-dialog', handleOpenCalibrationEvent);
+
+    // The service worker passes on the notification that the driver has tapped
+    const handleServiceWorkerMessage = ({ data }: MessageEvent) => {
+      if (data?.type === 'alert-tapped') openFromNotification(data.data);
+    };
+    navigator.serviceWorker?.addEventListener('message', handleServiceWorkerMessage);
 
     // 2. Native Android Play Store Bridge (Zero-Tasker Direct Bluetooth Broadcast)
     const handleNativeConnect = (event: any) => {
@@ -1439,6 +1477,7 @@ export default function App() {
       window.removeEventListener('focus', syncNativeTrips);
       window.removeEventListener('open-verification-queue', handleOpenVerification);
       window.removeEventListener('open-calibration-dialog', handleOpenCalibrationEvent);
+      navigator.serviceWorker?.removeEventListener('message', handleServiceWorkerMessage);
       window.removeEventListener('android_bluetooth_connected', handleNativeConnect);
       window.removeEventListener('android_bluetooth_disconnected', handleNativeDisconnect);
     };

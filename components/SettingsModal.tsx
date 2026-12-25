@@ -1907,7 +1907,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           Trip Ended Alert
                         </div>
                         <p className="text-[10.5px] text-gray-500 leading-snug mt-0.5">
-                          Shows completed distance, driving duration, and destination address when engine turns off.
+                          Shows completed distance, driving duration, and destination address when a GPS trip ends.
                         </p>
                       </div>
                     </div>
@@ -1990,7 +1990,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </span>
                         </div>
                         <p className="text-[10.5px] text-gray-500 leading-snug mt-0.5">
-                          Alerts automatically when your phone disconnects from car Bluetooth or every 30 days until your physical dashboard cluster is synchronized.
+                          Alerts automatically when your phone disconnects from car Bluetooth, if your physical dashboard cluster has not been synchronized for 30 days.
                         </p>
                       </div>
                     </div>

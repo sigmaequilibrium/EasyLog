@@ -58,6 +58,7 @@ GitHub runs all of this for every pull request and every push to `main`: [ci.yml
 | `services/` | The logbook, GPS, Bluetooth, addresses, calibration, backups and suggestions |
 | `services/logbook.ts` | The only code that changes the stored trips and snapshots |
 | `services/dataSharing.ts` | The list of what leaves the device |
+| `public/notification-click.js` | The part of the service worker that opens the app when you tap an alert |
 | `server.ts` | The web server, with address lookup and the Gemini requests |
 | `tests/unit/`, `tests/browser/`, `tests/android/` | The tests |
 | `android_native/` | Kotlin sources for an Android app around EasyLog |
