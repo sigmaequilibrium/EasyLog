@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { positionsOf, straight } from '../support/drive';
-import { bluetooth, expect, mazda, question, runningTrip, summary, test, toyota, trip } from './app';
+import { bluetooth, dialog, expect, mazda, question, runningTrip, summary, test, toyota, trip, wait } from './app';
 
 const car = { vehicleReg: 'ABC123', deviceName: 'Toyota Touch 2', deviceMacAddress: '00:1A:7D:55:22:99', defaultTripType: 'work' };
 const config = (changes: { autoEndTrip: boolean; disconnectGracePeriodSeconds: number }) => ({
@@ -28,10 +28,15 @@ const inAndroidApp = (page: Page) =>
 
 const service = (page: Page, changes: object) => page.evaluate((values) => (window as any).testService(values), changes);
 
-/** A drive of 24 km from 10:00 to 10:30, until the car switches its Bluetooth off. */
-async function drive(page: Page) {
+/** The car connects. The service begins to count at 0, and then it tells the app. */
+async function connectCar(page: Page) {
   await service(page, { isActive: true, km: 0 });
   await page.evaluate(({ deviceName, deviceMacAddress }) => (window as any).EasyLogNative.onBluetoothConnected(deviceName, null, deviceMacAddress), car);
+}
+
+/** A drive of 24 km from 10:00 to 10:30, until the car switches its Bluetooth off. */
+async function drive(page: Page) {
+  await connectCar(page);
   await expect(page.getByRole('button', { name: /End Trip & Save/ })).toBeVisible();
   await page.clock.setFixedTime('2026-12-24T10:30:00+11:00');
   await service(page, { km: 24 });
@@ -39,28 +44,35 @@ async function drive(page: Page) {
   await expect(page.getByText('24.0', { exact: true })).toBeVisible();
 }
 
-/** The service stops and tells the app first, and lists the drive a moment later. */
-async function park(page: Page) {
-  await service(page, { isActive: false });
-  await page.evaluate(() => (window as any).EasyLogNative.onBluetoothDisconnected());
+/** The service has waited for the car. It lists the drive and stops, and then it tells the app. */
+async function park(page: Page, changes: object = {}) {
   await service(page, {
+    isActive: false,
     drives: [{
       id: 'n1', vehicleReg: 'ABC123', deviceName: car.deviceName, distanceKm: 24, tripType: 'work',
       startTime: '2026-12-23T23:00:00.000Z', endTime: '2026-12-23T23:30:00.000Z',
       startLat: -33.8688, startLon: 151.2093, startAddress: '1 Start St, Sydney New South Wales',
-      endLat: -33.8, endLon: 151.1, endAddress: '2 End St, Ryde New South Wales'
+      endLat: -33.8, endLon: 151.1, endAddress: '2 End St, Ryde New South Wales',
+      ...changes
     }]
   });
+  await page.evaluate(() => (window as any).EasyLogNative.onBluetoothDisconnected());
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
 }
 
-const expectOneDrive = async (page: Page, app: { stored: (key: string) => Promise<any> }) => {
-  await expect(summary(page, 'Total Km')).toHaveText('34');
+/** Kilometres and odometer readings of every trip in the logbook, the newest first. */
+const readings = async (app: { stored: (key: string) => Promise<any> }) =>
+  (await app.stored('easylog_trips'))
+    .sort((a: any, b: any) => Date.parse(b.start.timestamp) - Date.parse(a.start.timestamp))
+    .map(({ distance, start, end }: any) => [distance, start.value, end.value]);
+
+const expectOneDrive = async (page: Page, app: { stored: (key: string) => Promise<any> }, km = 24) => {
+  await expect(summary(page, 'Total Km')).toHaveText(`${10 + km}`);
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.reload();
-  await expect(summary(page, 'Total Km')).toHaveText('34');
+  await expect(summary(page, 'Total Km')).toHaveText(`${10 + km}`);
   const trips = await app.stored('easylog_trips');
-  expect(trips.map(({ distance, start, end }: any) => [distance, start.value, end.value])).toEqual([[24, 45210, 45234], [10, 45200, 45210]]);
+  expect(trips.map(({ distance, start, end }: any) => [distance, start.value, end.value])).toEqual([[km, 45210, 45210 + km], [10, 45200, 45210]]);
   expect(await app.stored('easylog_active_trip')).toBeNull();
   expect((await app.stored('test_service')).drives).toEqual([]);
 };
@@ -96,6 +108,214 @@ test('a trip that the driver started by hand before the car connects is logged o
   await park(page);
   await page.clock.fastForward(36_000);
   await expectOneDrive(page, app);
+});
+
+test('a trip that the driver starts by hand on the way is logged next to the way before it', async ({ page, open }) => {
+  await inAndroidApp(page);
+  const app = await open({ trips: [trip('t1')], storage: config({ autoEndTrip: true, disconnectGracePeriodSeconds: 35 }) });
+  // The driver opens the app on the way. It does not learn that Android has been recording since 9:50.
+  await service(page, { isActive: true, km: 8 });
+  await page.getByRole('button', { name: /Start GPS Trip/ }).click();
+  await page.getByRole('button', { name: 'Start Live GPS Tracking' }).click();
+  await wait(page, 1800);
+  await service(page, { km: 24 });
+  await page.clock.fastForward(2000);
+  await expect(page.getByText('16.0', { exact: true })).toBeVisible();
+  await park(page, { startTime: '2026-12-23T22:50:00.000Z' });
+  await wait(page, 36);
+  await expect(summary(page, 'Total Km')).toHaveText('34');
+  expect(await readings(app)).toEqual([[16, 45218, 45234], [8, 45210, 45218], [10, 45200, 45210]]);
+});
+
+test('an end reading that the driver corrects before Android lists the drive stays', async ({ page, open }) => {
+  await inAndroidApp(page);
+  const app = await open({ trips: [trip('t1')], storage: config({ autoEndTrip: true, disconnectGracePeriodSeconds: 35 }) });
+  await service(page, { isActive: true, km: 8 });
+  await page.getByRole('button', { name: /Start GPS Trip/ }).click();
+  await page.getByRole('button', { name: 'Start Live GPS Tracking' }).click();
+  await wait(page, 1800);
+  await service(page, { km: 24 });
+  await page.clock.fastForward(2000);
+  await page.getByRole('button', { name: /End Trip & Save/ }).click();
+  await page.getByRole('button', { name: 'Save to Logbook' }).click();
+  await page.getByRole('button', { name: 'Done' }).click();
+  // The dashboard holds the way before the start as well, and it is a little behind the GPS
+  await page.getByTitle('Edit Trip').first().click();
+  await dialog(page).locator('input[type="number"]').last().fill('45233');
+  await page.getByRole('button', { name: 'Save Trip' }).click();
+  await park(page, { startTime: '2026-12-23T22:50:00.000Z' });
+  await wait(page, 36);
+  expect(await readings(app)).toEqual([[23, 45210, 45233], [10, 45200, 45210]]);
+});
+
+/** On the way, the driver starts a trip by hand and types the odometer reading. The app asks about the way since the last trip. */
+async function startOnTheWay(page: Page, reading: string) {
+  await service(page, { isActive: true, km: 8 });
+  await page.getByRole('button', { name: /Start GPS Trip/ }).click();
+  await dialog(page).locator('input[type="number"]').fill(reading);
+  await page.getByRole('button', { name: 'Start Live GPS Tracking' }).click();
+  await expect(page.getByText('Missed Trip Detected')).toBeVisible();
+}
+
+/** The drive goes on until Android has listed its 24 km. */
+async function driveOnAndPark(page: Page) {
+  await wait(page, 1800);
+  await service(page, { km: 24 });
+  await page.clock.fastForward(2000);
+  await park(page, { startTime: '2026-12-23T22:50:00.000Z' });
+  await wait(page, 36);
+}
+
+for (const answer of ['Log Missed Trip', 'Skip']) {
+  test(`the way before the trip is logged once when the driver taps "${answer}" on the way`, async ({ page, open }) => {
+    await inAndroidApp(page);
+    const app = await open({ trips: [trip('t1')], storage: config({ autoEndTrip: true, disconnectGracePeriodSeconds: 35 }) });
+    await startOnTheWay(page, '45218');
+    await page.getByRole('button', { name: answer }).click();
+    if (answer === 'Log Missed Trip') await page.getByRole('button', { name: 'Save Trip' }).click();
+    await driveOnAndPark(page);
+    await expect(summary(page, 'Total Km')).toHaveText('34');
+    expect(await readings(app)).toEqual([[16, 45218, 45234], [8, 45210, 45218], [10, 45200, 45210]]);
+  });
+}
+
+test('the way before the trip is logged once when the driver answers after parking', async ({ page, open }) => {
+  await inAndroidApp(page);
+  const app = await open({ trips: [trip('t1')], storage: config({ autoEndTrip: true, disconnectGracePeriodSeconds: 35 }) });
+  await startOnTheWay(page, '45218');
+  await driveOnAndPark(page);
+  await page.getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('button', { name: 'Log Missed Trip' }).click();
+  await expect(page.getByText('This trip is in your logbook by now.')).toBeVisible();
+  expect(await readings(app)).toEqual([[16, 45218, 45234], [8, 45210, 45218], [10, 45200, 45210]]);
+});
+
+test('after parking, only the part of a gap that Android has not recorded is still missing', async ({ page, open }) => {
+  await inAndroidApp(page);
+  const app = await open({ trips: [trip('t1')], storage: config({ autoEndTrip: true, disconnectGracePeriodSeconds: 35 }) });
+  await startOnTheWay(page, '45318');
+  await driveOnAndPark(page);
+  await page.getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('button', { name: 'Log Missed Trip' }).click();
+  await page.getByRole('button', { name: 'Save Trip' }).click();
+  await expect(summary(page, 'Total Km')).toHaveText('134');
+  expect(await readings(app)).toEqual([[16, 45318, 45334], [8, 45310, 45318], [100, 45210, 45310], [10, 45200, 45210]]);
+});
+
+test('a drive that the driver logs with the odometer is not logged again', async ({ page, open }) => {
+  await inAndroidApp(page);
+  const byOdometer = runningTrip('a1', { trackingMode: undefined, distance: undefined, start: { value: 45210, timestamp: '2026-12-23T23:01:00.000Z' } });
+  const app = await open({
+    trips: [trip('t1')],
+    storage: { ...config({ autoEndTrip: true, disconnectGracePeriodSeconds: 35 }), easylog_tracking_mode: 'camera', easylog_active_trip: byOdometer }
+  });
+  await wait(page, 1800);
+  await park(page);
+  // The reading comes some minutes after the car was switched off. By then, the driver has looked at another app.
+  await wait(page, 300);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.getByRole('button', { name: /Enter Odometer Reading Manually/ }).click();
+  await dialog(page).locator('input[type="number"]').first().fill('45235'); // one more than the GPS says
+  await page.getByRole('button', { name: /Confirm Reading/ }).click();
+  await expectOneDrive(page, app, 25);
+});
+
+test('a stop that is longer than Android waits does not end the trip', async ({ page, open }) => {
+  await inAndroidApp(page);
+  const app = await open({ trips: [trip('t1')], storage: config({ autoEndTrip: true, disconnectGracePeriodSeconds: 35 }) });
+  await drive(page);
+  await park(page);
+  await wait(page, 15);
+  await connectCar(page);
+  await wait(page, 60);
+  await expect(page.getByText('24.0', { exact: true })).toBeVisible();
+  expect((await app.stored('test_service')).drives).toEqual([]);
+  await service(page, { km: 6 });
+  await wait(page, 840);
+  await expect(page.getByText('30.0', { exact: true })).toBeVisible();
+  await park(page, { distanceKm: 6, startTime: '2026-12-23T23:30:15.000Z', endTime: '2026-12-23T23:45:15.000Z' });
+  await wait(page, 36);
+  await expect(summary(page, 'Total Km')).toHaveText('40');
+  expect(await readings(app)).toEqual([[30, 45210, 45240], [10, 45200, 45210]]);
+});
+
+test('Resume Driving goes on with the trip, although Android has ended the drive', async ({ page, open }) => {
+  await inAndroidApp(page);
+  const app = await open({ trips: [trip('t1')], storage: config({ autoEndTrip: false, disconnectGracePeriodSeconds: 35 }) });
+  await drive(page);
+  await park(page);
+  await wait(page, 36);
+  await page.getByRole('button', { name: 'Resume Driving' }).click();
+  await expect.poll(async () => (await app.stored('test_service')).drives).toEqual([]);
+  // From here on, only the phone itself counts
+  await app.moveTo(...positionsOf(straight(60)).map((fix) => ({ ...fix, time: fix.time + 40 * 60_000 })));
+  await expect(page.getByText('27.0', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /End Trip & Save/ }).click();
+  await page.getByRole('button', { name: 'Save to Logbook' }).click();
+  await expect(summary(page, 'Total Km')).toHaveText('37');
+  expect(await readings(app)).toEqual([[27, 45210, 45237], [10, 45200, 45210]]);
+});
+
+test('a trip that the driver starts by hand right after parking is not the one that ends with the car', async ({ page, open }) => {
+  await inAndroidApp(page);
+  const app = await open({ trips: [trip('t1')], storage: config({ autoEndTrip: true, disconnectGracePeriodSeconds: 35 }) });
+  await drive(page);
+  await page.getByRole('button', { name: /End Trip & Save/ }).click();
+  await page.getByRole('button', { name: 'Save to Logbook' }).click();
+  await page.getByRole('button', { name: /Start Next Trip/ }).click();
+  await page.getByRole('button', { name: 'Start Live GPS Tracking' }).click();
+  await wait(page, 20);
+  await park(page, { endTime: '2026-12-23T23:30:20.000Z' });
+  await wait(page, 60);
+  expect(await app.stored('easylog_active_trip')).toMatchObject({ distance: 0, start: { value: 45234 } });
+  await connectCar(page);
+  await service(page, { km: 5 });
+  await wait(page, 600);
+  await expect(page.getByText('5.0', { exact: true })).toBeVisible();
+  await park(page, { distanceKm: 5, startTime: '2026-12-23T23:31:20.000Z', endTime: '2026-12-23T23:41:55.000Z' });
+  await wait(page, 36);
+  await expect(summary(page, 'Total Km')).toHaveText('39');
+  expect(await readings(app)).toEqual([[5, 45234, 45239], [24, 45210, 45234], [10, 45200, 45210]]);
+});
+
+test('a drive stays on the list of Android until the browser has room for it', async ({ page, open }) => {
+  await inAndroidApp(page);
+  await page.addInitScript(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'easylog_trips' && (window as any).testIsFull) throw new DOMException('full', 'QuotaExceededError');
+      save.call(this, key, value);
+    };
+  });
+  const app = await open({ trips: [trip('t1')], storage: config({ autoEndTrip: true, disconnectGracePeriodSeconds: 35 }) });
+  await page.evaluate(() => Object.assign(window, { testIsFull: true }));
+  await park(page);
+  await expect(page.getByText('This browser has no room left. The change is not saved.')).toBeVisible();
+  expect((await app.stored('test_service')).drives).toHaveLength(1);
+  expect(await app.stored('easylog_trips')).toEqual([trip('t1')]);
+
+  await page.evaluate(() => Object.assign(window, { testIsFull: false }));
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expectOneDrive(page, app);
+});
+
+test('a trip that the driver discards on the way comes back from Android, and can be discarded for good', async ({ page, open }) => {
+  await inAndroidApp(page);
+  const app = await open({ trips: [trip('t1')], storage: config({ autoEndTrip: true, disconnectGracePeriodSeconds: 35 }) });
+  await drive(page);
+  await page.getByTitle('Discard Trip').click();
+  await expect(question(page)).toContainText('After parking, it comes back as a trip to verify. You can discard it there.');
+  await question(page).getByRole('button', { name: 'Discard trip' }).click();
+  expect(await app.stored('easylog_active_trip')).toBeNull();
+  await park(page);
+  await expectOneDrive(page, app);
+
+  await page.getByRole('button', { name: /Review & Commit/ }).click();
+  await dialog(page).getByTitle('Discard false trip').click();
+  await dialog(page).getByRole('button', { name: 'Yes, Discard Trip' }).click();
+  await page.reload();
+  await expect(summary(page, 'Total Km')).toHaveText('10');
+  expect(await app.stored('easylog_trips')).toEqual([trip('t1')]);
 });
 
 test('a drive that an older version left running is over when the Android app opens', async ({ page, open }) => {

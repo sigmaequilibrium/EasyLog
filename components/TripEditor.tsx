@@ -393,6 +393,7 @@ export const TripEditor: React.FC<TripEditorProps> = ({
       notes: notes,
       tripType: tripType,
       isTypeChosen: isTypeChosen || undefined,
+      isEndTyped: (initialTrip?.end && endVal !== initialTrip.end.value) || initialTrip?.isEndTyped || undefined,
       registrationNumber: registrationNumber
     };
     trip = withEditedPlace(trip, 'start', startAddress, startCoords);

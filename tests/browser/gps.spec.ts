@@ -67,7 +67,7 @@ test('a trip without any position has no addresses, in the logbook and in the CS
   await page.getByRole('button', { name: 'Save to Logbook' }).click();
   await expect.poll(async () => (await app.stored('easylog_trips')).length).toBe(1);
   const [saved] = await app.stored('easylog_trips');
-  expect(saved).toMatchObject({ distance: 12, end: { value: 12 } });
+  expect(saved).toMatchObject({ distance: 12, end: { value: 12 }, isEndTyped: true });
   expect([saved.startLocation, saved.start.location, saved.endLocation]).toEqual([undefined, undefined, undefined]);
   await page.getByRole('button', { name: 'Done' }).click();
   const { text } = await downloadFrom(page, page.getByRole('button', { name: 'Export CSV' }));

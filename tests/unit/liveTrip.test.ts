@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NO_FIXES, type Fix } from '../../services/driveDistance';
-import { connectCar, finishTrip, fixFrom, isFalseStart, lastPlaceOf, nextPlace, placeFrom, recordAndroidDistance, recordFix, stopNow, takeOverCarTrip, withCarGone } from '../../services/liveTrip';
+import { finishTrip, fixFrom, goOn, isFalseStart, lastPlaceOf, nextPlace, placeFrom, recordAndroidDistance, recordFix, startByHand, stopNow, takeOverCarTrip, withCarGone } from '../../services/liveTrip';
 import type { DistanceUnit } from '../../services/units';
 import type { LocationPoint, Trip } from '../../types';
 import { drive, positionsOf, WAYS } from '../support/drive';
@@ -138,17 +138,33 @@ describe('Android counts the distance', () => {
   });
 
   test('the kilometres before the car connected are kept', () => {
-    const connected = connectCar({ ...startingAt(placeFrom(fixes[0])), distance: 2 }, 'km');
-    assert.ok(connected.carConnectedAt);
-    assert.equal(connected.recording!.kmBeforeCar, 2);
-    assert.equal(follow(connected, 0, 5).distance, 7);
-    // The car was gone for a moment. That is no new beginning.
-    assert.equal(connectCar(connected, 'km'), connected);
-    assert.equal(connectCar(byCar, 'km'), byCar);
+    const before = { ...startByHand(startingAt(placeFrom(fixes[0])), null, 'km'), distance: 2 };
+    const trip = follow(before, 0, 5);
+    assert.deepEqual([trip.distance, trip.kmBeforeCar], [7, 2]);
+    // The page was closed while the car connected, before it had any position
+    assert.equal(follow(startByHand(startingAt(), null, 'km'), 8).distance, 8);
   });
 
   test('a trip that is started by hand during a drive goes on from its own distance', () => {
+    const trip = startByHand(startingAt(placeFrom(fixes[0])), 8, 'km');
+    assert.deepEqual([trip.distance, follow(trip, 8.5).distance, follow(trip, 8.5).kmBeforeCar], [0, 0.5, -8]);
+    // Older versions did not note where Android's count was
     assert.equal(follow(startingAt(placeFrom(fixes[0])), 8, 8.5).distance, 0.5);
+  });
+
+  test('a trip that is started by hand just after driving off is the whole drive', () => {
+    const trip = startByHand(startingAt(placeFrom(fixes[0])), 0.4, 'mi');
+    assert.deepEqual([trip.distance!.toFixed(3), trip.kmBeforeCar], ['0.249', 0]);
+    assert.equal(recordAndroidDistance(trip, 16.09344, 'mi').distance!.toFixed(3), '10.000');
+  });
+
+  test('a trip that goes on after Android has ended its recording keeps every kilometre', () => {
+    const first = follow(byCar, 0, 12.7);
+    // The car was gone for a while. The app itself has counted 0.6 km since then.
+    const back = goOn({ ...withCarGone(first, stopNow(first, null, 'km')), distance: 13.3 });
+    assert.equal(back.recording!.carGone, undefined);
+    assert.equal(follow(back, 0.1, 3).distance!.toFixed(1), '16.3');
+    assert.equal(follow(back, 14).distance!.toFixed(1), '27.3');
   });
 
   test('the positions only draw the route meanwhile', () => {
@@ -201,7 +217,8 @@ test('when the car starts the trip while the driver fills in the form, both are 
   const trip = takeOverCarTrip(withCarGone(running, stopNow(running, null, 'km')), own);
   assert.deepEqual([trip.id, trip.clientName, trip.tripType, trip.isTypeChosen, trip.start.value], ['car', 'Smith & Co', 'personal', true, 45300]);
   assert.deepEqual([trip.start.timestamp, trip.distance, trip.startLocation], [running.start.timestamp, running.distance, running.startLocation]);
-  assert.deepEqual([trip.triggerSource, trip.carConnectedAt, trip.recording!.carGone], [undefined, running.start.timestamp, undefined]);
+  // The car was gone again before the driver tapped Start. The trip goes on all the same.
+  assert.deepEqual([trip.triggerSource, trip.recording!.carGone, typeof trip.recording!.goesOnSince], [undefined, undefined, 'string']);
   assertDistance(record(trip, fixes.slice(60)), KM);
 
   const typed = takeOverCarTrip(running, { ...own, startLocation: { latitude: 0, longitude: 0, address: 'Depot, gate 3' } });

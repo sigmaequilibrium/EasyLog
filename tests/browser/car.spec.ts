@@ -107,6 +107,12 @@ test('Passenger Mode during a drive: the trip ends with the car, and the next co
   await dialog(page).getByRole('button', { name: /4\. Auto/ }).click();
   await dialog(page).locator('div:has(> input)', { hasText: 'Passenger Mode Quick-Toggle' }).getByRole('checkbox').check();
   await expect(page.getByText('No new trip starts by itself. The running trip goes on.')).toBeVisible();
+  // Bluetooth is gone for a moment
+  await disconnect(page);
+  await wait(page, 5);
+  await connect(page);
+  await wait(page, 60);
+  expect(await app.stored('easylog_active_trip')).toMatchObject({ id: 'a1', distance: 4.2 });
   await disconnect(page);
   await wait(page, 36);
   expect((await app.stored('easylog_trips'))[0]).toMatchObject({ id: 'a1', distance: 4.2, verificationStatus: 'pending' });

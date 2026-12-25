@@ -25,9 +25,9 @@ import { saveSnapshotToFolder, checkDirectoryConnection, listExternalBackups, lo
 import { applyEdit, discardRunningTrip, lastOdometer, lastTrip, lightTrips, logbook, LogbookChange, LogbookData, movePhotosOut, snapshotTrips, startTrip, switchUnit, updateRunningTrip } from './services/logbook';
 import { readSettings, restoreSettings, saveSetting, settingsChanged, useStoredSetting } from './services/settings';
 import { BackupFile, readBackupFile, restoreFrom, snapshotFile, storeFilePhotos, writeBackupFile } from './services/backupFile';
-import { addNativeDrives } from './services/nativeTrips';
+import { addNativeDrives, isNextTripNow } from './services/nativeTrips';
 import { MAX_FIX_ACCURACY, NO_FIXES } from './services/driveDistance';
-import { connectCar, finishTrip, fixFrom, isExactPlace, isFalseStart, lastPlaceOf, nextPlace, recordAndroidDistance, recordFix, stopNow, takeOverCarTrip, withCarGone, withoutRecording } from './services/liveTrip';
+import { finishTrip, fixFrom, goOn, isExactPlace, isFalseStart, lastPlaceOf, nextPlace, recordAndroidDistance, recordFix, startByHand, stopNow, takeOverCarTrip, withCarGone, withoutRecording } from './services/liveTrip';
 import { clearPhotos } from './services/photoStore';
 import { fillMissingAddresses, findAddresses, findMissingAddresses, isMissingAddress } from './services/tripLocations';
 import { buildCsv } from './services/csvExport';
@@ -367,6 +367,7 @@ export default function App() {
     currentOdo: number;
     vehicle: string;
     lastTime: string;
+    currentTime: string;
   } | null>(null);
 
   // Chain Trip / Success Modal State
@@ -573,7 +574,8 @@ export default function App() {
     const lastEnd = lastTrip(trips, vehicle)?.end;
     const lastOdo = lastOdometer(trips, vehicle);
     if (!lastEnd || !lastOdo || odometer <= lastOdo) return null;
-    return { gap: odometer - lastOdo, lastOdo, currentOdo: odometer, vehicle, lastTime: lastEnd.timestamp };
+    const currentTime = logbook.get().activeTrip?.start.timestamp ?? new Date().toISOString(); // a GPS trip is running already
+    return { gap: odometer - lastOdo, lastOdo, currentOdo: odometer, vehicle, lastTime: lastEnd.timestamp, currentTime };
   };
 
   const handleStartGpsTrip = (data: GpsTripStart) => {
@@ -588,7 +590,7 @@ export default function App() {
       notes: data.notes,
       registrationNumber: data.vehicle
     };
-    const newTrip: Trip = {
+    const newTrip = startByHand({
       id: crypto.randomUUID(),
       start: {
         value: data.startOdo,
@@ -601,7 +603,7 @@ export default function App() {
       trackingMode: 'gps',
       startLocation: data.startLocation,
       routeCoordinates: isExactPlace(data.startLocation) ? [[data.startLocation.latitude, data.startLocation.longitude]] : []
-    };
+    }, androidDistanceKm(), distanceUnit);
 
     if (startTrip(classifyTrip(newTrip))) {
       sendTripStartedNotification(data.vehicle);
@@ -643,7 +645,7 @@ export default function App() {
     setEndingTrip(null);
     if (!activeTrip?.recording?.carGone) return;
     if (bluetoothConfig.autoEndTrip) startDisconnectTimer(); // the trip still ends by itself, unless the car comes back
-    else updateRunningTrip(activeTrip.id, trip => withCarGone(trip));
+    else updateRunningTrip(activeTrip.id, goOn);
   };
 
   /** Returns false when the trip could not be saved. Then it goes on running. */
@@ -773,11 +775,6 @@ export default function App() {
   };
 
   const handleStartBluetoothTrip = (customVehicle?: string, triggeredByDevice?: string, macAddress?: string) => {
-    if (passengerMode) {
-      showNotification("Passenger Mode is active. Auto-tracking skipped to prevent logging passenger travel.", "error");
-      return;
-    }
-
     // Resolve vehicle registration using multi-vehicle Bluetooth allocation mapping
     // Unchanging MAC address is prioritized first, then friendly device name
     const device = triggeredByDevice || macAddress;
@@ -801,13 +798,18 @@ export default function App() {
       if (!endCarTrip(running, carGone)) return;
     } else if (running) {
       // 2. If already tracking, ignore redundant/reconnection connect signals quietly without showing error
-      const { unit } = logbook.get();
-      updateRunningTrip(running.id, trip => connectCar(trip.recording?.carGone ? withCarGone(trip) : trip, unit));
+      if (carGone) updateRunningTrip(running.id, goOn);
+      if (running.trackingMode === 'gps') takeOverAndroidDistance(running.id); // its recording has just begun at 0
       if (isInGracePeriod) {
         // The car engine has successfully started and Bluetooth has re-established.
         console.log("🚗 Bluetooth re-established during engine start/crank grace period. Drive continuing seamlessly without error.");
         showNotification("🚗 Bluetooth re-established — engine running, drive continuing seamlessly.", "success");
       }
+      return;
+    }
+
+    if (passengerMode) {
+      showNotification("Passenger Mode is active. Auto-tracking skipped to prevent logging passenger travel.", "error");
       return;
     }
 
@@ -848,6 +850,8 @@ export default function App() {
     const { activeTrip: running, unit } = logbook.get();
     // If no active trip, quietly return without showing any error alert
     if (!running) return;
+    // In the Android app, this comes after the wait for the car. The driver can have started the next trip by then.
+    if ((window as any).AndroidBridge?.isTripActive && isNextTripNow(running)) return;
 
     if (running.trackingMode === 'gps' && !running.recording?.carGone) {
       takeOverAndroidDistance(running.id, true);
@@ -1022,6 +1026,7 @@ export default function App() {
       };
 
       if (!addTrip(completedTrip)) return;
+      stopDisconnectTimer(); // it does not have to wait for the car any more
       setShowScanner(false);
       
       // Trigger Success Modal / Chain Trip
@@ -1080,24 +1085,36 @@ export default function App() {
   };
 
   const handleAddMissedTrip = () => {
-      setShowMissedTripAlert(false);
       if (!missedTripData) return;
-      
+      const { vehicle, lastOdo, lastTime, currentOdo, currentTime } = missedTripData;
+      // While the question was open, Android's list can have brought a drive that began in the gap. Only the way up to there was missed.
+      const [logged] = trips
+        .filter(({ registrationNumber, start, end }) =>
+          registrationNumber === vehicle && start.value >= lastOdo && start.value < currentOdo && Math.round(end?.value ?? 0) > lastOdo)
+        .sort((a, b) => a.start.value - b.start.value);
+      if (logged && logged.start.value - lastOdo <= 1) { // the odometer shows whole numbers
+        showNotification('This trip is in your logbook by now.');
+        handleIgnoreMissedTrip();
+        return;
+      }
+      setShowMissedTripAlert(false);
+
+      const missedEnd = logged?.start.value ?? currentOdo;
       const gapTrip: Trip = {
           id: crypto.randomUUID(),
           status: 'completed',
           start: {
-              value: missedTripData.lastOdo,
-              timestamp: missedTripData.lastTime,
+              value: lastOdo,
+              timestamp: lastTime,
           },
           end: {
-              value: missedTripData.currentOdo,
-              timestamp: activeTrip?.start.timestamp ?? new Date().toISOString(), // a GPS trip is running already
+              value: missedEnd,
+              timestamp: logged?.start.timestamp ?? currentTime,
               imageUrl: pendingStartTrip?.imageUrl
           },
-          distance: missedTripData.gap,
+          distance: missedEnd - lastOdo,
           tripType: 'work',
-          registrationNumber: missedTripData.vehicle,
+          registrationNumber: vehicle,
           notes: 'Missed trip automatically detected',
           clientName: ''
       };
@@ -1114,10 +1131,14 @@ export default function App() {
   const handleAbortTrip = (e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (!activeTrip) return;
-    const { id, distance } = activeTrip;
+    const { id, distance, recording } = activeTrip;
+    const lines = [distance ? `The ${formatDistance(distance)} ${distanceUnit} recorded so far are not saved.` : 'The trip that is running now is not saved.'];
+    if (recording?.android || androidDistanceKm() !== null) {
+      lines.push('But the Android app records this drive by itself. After parking, it comes back as a trip to verify. You can discard it there.');
+    }
     setQuestion({
       title: 'Discard this trip?',
-      lines: [distance ? `The ${formatDistance(distance)} ${distanceUnit} recorded so far are not saved.` : 'The trip that is running now is not saved.'],
+      lines,
       choices: [{ label: 'Discard trip', onChoose: () => confirmAbortTrip(id), isDanger: true }],
       cancelLabel: 'Keep trip'
     });
@@ -1351,8 +1372,9 @@ export default function App() {
   const syncCompletedNativeTrips = () => {
     const bridge = (window as any).AndroidBridge;
     if (typeof bridge?.getCompletedNativeTrips !== 'function') return;
-    // Android lists a drive before the app has ended its own trip of it. The app's trip goes first.
-    if (pendingDisconnectTimerRef.current || showGpsEnd) return;
+    // Android lists a drive before the app has ended its own trip of it. The app's trip goes first. A trip with the
+    // odometer ends with a reading, which can be long after the car was switched off.
+    if (pendingDisconnectTimerRef.current || showGpsEnd || (activeTrip && !isGpsTripRunning)) return;
     try {
       const raw = bridge.getCompletedNativeTrips();
       const drives = typeof raw === 'string' ? JSON.parse(raw) : raw;

@@ -100,36 +100,42 @@ export function recordFix(
   return { trip: recorded, recent: next };
 }
 
+/** Android records from the moment the car connects. A driver who taps Start within this distance means the whole drive. */
+const NEAR_START_KM = 0.5;
+
+/** A trip that the driver starts by hand. `androidKm` is what Android has counted of the drive by then, or null when it is not recording. */
+export function startByHand(trip: Trip, androidKm: number | null, unit: DistanceUnit): Trip {
+  if (androidKm === null) return { ...trip, recording: {} };
+  const kmBefore = androidKm < NEAR_START_KM ? 0 : -androidKm;
+  return {
+    ...trip,
+    distance: fromKm(kmBefore + androidKm, unit),
+    kmBeforeCar: kmBefore,
+    recording: { android: { km: androidKm, kmBefore } }
+  };
+}
+
+/** True when Android's recording holds a running trip from its first metre: the car's Bluetooth has started both. */
+export const isRecordedFromStart = (trip: Trip): boolean => trip.triggerSource === 'bluetooth' && !trip.recording?.goesOnSince;
+
 /** Takes over what the Android app's own recording has counted. It goes on while the screen is off. */
 export function recordAndroidDistance(trip: Trip, androidKm: number, unit: DistanceUnit): Trip {
   const km = toKm(trip.distance || 0, unit);
   const known = trip.recording?.android;
-  let kmBefore: number;
-  if (!known) {
-    // Android counts a whole drive. A trip that was started by hand during it goes on from its own distance.
-    kmBefore = trip.triggerSource === 'bluetooth' ? 0 : km - androidKm;
-  } else {
-    // Less than before means that Android has begun another recording at 0
-    kmBefore = androidKm < known.km ? km : known.kmBefore;
-  }
+  let kmBefore = km; // a new recording, which has begun at 0
+  if (known && androidKm >= known.km) kmBefore = known.kmBefore;
+  else if (!known && isRecordedFromStart(trip)) kmBefore = 0;
+  else if (!trip.recording) kmBefore = km - androidKm; // started by hand in an older version, perhaps during a drive
   const total = kmBefore + androidKm;
   const isFarther = total - km > 1e-6; // a millimetre, so that converting miles there and back is no way driven
   if (known?.km === androidKm && !isFarther) return trip;
   return {
     ...trip,
     distance: isFarther ? fromKm(total, unit) : trip.distance,
-    recording: { kmBeforeCar: kmBefore, ...trip.recording, android: { km: androidKm, kmBefore } }
+    kmBeforeCar: trip.kmBeforeCar ?? kmBefore,
+    recording: { ...trip.recording, android: { km: androidKm, kmBefore } }
   };
 }
-
-/** The car connected during a trip that was started by hand. Android records the drive from now on, beginning at 0. */
-export const connectCar = (trip: Trip, unit: DistanceUnit): Trip => {
-  if (trip.triggerSource === 'bluetooth' || trip.carConnectedAt) return trip;
-  const connected = { ...trip, carConnectedAt: new Date().toISOString() };
-  if (trip.recording?.android) return connected; // its recording is running already, and the car was only gone for a moment
-  const km = toKm(trip.distance || 0, unit);
-  return { ...connected, recording: { ...trip.recording, kmBeforeCar: km, android: { km: 0, kmBefore: km } } };
-};
 
 /**
  * The car's Bluetooth has started a trip while the driver was filling in the form for one. It is the same trip:
@@ -143,6 +149,7 @@ export function takeOverCarTrip(running: Trip, own: Trip): Trip {
     const isTyped = !entered?.latitude && !isPlaceholderAddress(entered?.address);
     place = isTyped ? { ...recorded, address: entered!.address } : recorded;
   }
+  const { recording } = running.recording?.carGone ? goOn(running) : running;
   return {
     ...own,
     id: running.id,
@@ -151,8 +158,8 @@ export function takeOverCarTrip(running: Trip, own: Trip): Trip {
     start: { ...own.start, value: own.start.value || running.start.value, timestamp: running.start.timestamp, location: place },
     startLocation: place,
     routeCoordinates: running.routeCoordinates?.length ? running.routeCoordinates : own.routeCoordinates,
-    carConnectedAt: running.start.timestamp,
-    recording: { ...running.recording, carGone: undefined }
+    kmBeforeCar: running.kmBeforeCar,
+    recording: { ...recording }
   };
 }
 
@@ -165,8 +172,17 @@ export const stopNow = (trip: Trip, place: LocationPoint | null, unit: DistanceU
   location: isExactPlace(place) ? { ...place, address: coordinateText(place.latitude, place.longitude) } : undefined
 });
 
-/** Marks the car's Bluetooth as gone, or as back again when there is no stop. */
-export const withCarGone = (trip: Trip, carGone?: TripStop): Trip => ({ ...trip, recording: { ...trip.recording, carGone } });
+/** Marks the car's Bluetooth as gone. */
+export const withCarGone = (trip: Trip, carGone: TripStop): Trip => ({ ...trip, recording: { ...trip.recording, carGone } });
+
+/**
+ * The trip goes on: the car is back, or the driver has tapped Resume Driving. Android has ended its recording of the
+ * drive by then, and the next one begins at 0.
+ */
+export const goOn = (trip: Trip): Trip => ({
+  ...trip,
+  recording: { ...trip.recording, carGone: undefined, android: undefined, goesOnSince: new Date().toISOString() }
+});
 
 /** True when the car's Bluetooth was only on for a moment and the car did not move, such as for the radio. */
 export const isFalseStart = (trip: Trip, stop: TripStop, unit: DistanceUnit): boolean =>

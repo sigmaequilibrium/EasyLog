@@ -81,6 +81,16 @@ class AppTest {
     }
 
     @Test
+    fun `in passenger mode, the web app still hears that the car is back`() {
+        phone.setUpCars(car("TOYOTA CAMRY", "ABC123"), passengerMode = true)
+        open()
+        finishLoading()
+        phone.connect(device("TOYOTA CAMRY", "00:11:22:33:44:55"))
+        assertFalse(EasyLogTrackingService.isTrackingActive)
+        assertTrue(lastScript!!.contains(".onBluetoothConnected(\"TOYOTA CAMRY\", \"ABC123\", \"00:11:22:33:44:55\")"))
+    }
+
+    @Test
     fun `a tap on a finished drive opens the trips to verify`() {
         val tap = tapAfterDrive()
         val app = open(tap)

@@ -24,12 +24,17 @@ export interface Trip {
   clientName?: string;
   tripType?: 'work' | 'personal';
   isTypeChosen?: boolean; // The driver picked the type by hand. The app never changes it then.
+  isEndTyped?: boolean; // The driver typed the end reading. The app never changes the readings of a GPS trip then.
   registrationNumber?: string;
   trackingMode?: 'camera' | 'gps';
   startLocation?: LocationPoint;
   endLocation?: LocationPoint;
   routeCoordinates?: [number, number][];
-  carConnectedAt?: string; // When the car's Bluetooth connected during a trip that was started by hand
+  /**
+   * The kilometres before the Android app's own recording began. Its list of drives does not have them. Below 0, the
+   * trip began during that recording: then it is what Android had counted before. Always kilometres, never miles.
+   */
+  kmBeforeCar?: number;
   triggerSource?: 'manual' | 'bluetooth' | 'shortcut';
   isCalibration?: boolean;
   calibrationDrift?: number; // Physical reading - app estimated reading
@@ -51,10 +56,10 @@ export interface TripRecording {
   countedTo?: { latitude: number; longitude: number; time: number; km: number };
   /** What the Android app's own recording has counted, and the kilometres of the trip before it. It begins at 0 whenever the car connects. */
   android?: { km: number; kmBefore: number };
-  /** The kilometres before the car connected for the first time. The Android app's list of drives does not have them. */
-  kmBeforeCar?: number;
   /** Set while the car's Bluetooth is gone. The trip ends there, unless the car comes back during the grace period. */
   carGone?: TripStop;
+  /** When the car came back, or the driver tapped Resume Driving. A drive that Android ended before is a part of this trip. */
+  goesOnSince?: string;
 }
 
 export interface VehicleCalibrationStatus {

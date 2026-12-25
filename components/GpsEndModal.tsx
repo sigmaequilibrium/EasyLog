@@ -124,6 +124,7 @@ export const GpsEndModal: React.FC<GpsEndModalProps> = ({
     isTypeChosen: tappedType !== null || trip.isTypeChosen || undefined,
     clientName: clientName.trim(),
     notes: notes.trim(),
+    isEndTyped: isEndTyped || undefined,
     end: { value: endReading, timestamp: stop.time, location: endLocation }
   };
 

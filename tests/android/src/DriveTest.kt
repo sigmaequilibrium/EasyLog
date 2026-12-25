@@ -75,11 +75,15 @@ class DriveTest {
     fun `passenger mode starts no drive, and one that is running ends with the car`() {
         phone.setUpCars(*cars)
         phone.connect(camry)
-        phone.drive(3.0)
+        phone.drive(1.0)
         phone.setUpCars(*cars, passengerMode = true)
         phone.disconnect(camry)
+        phone.wait(Duration.ofSeconds(20))
+        phone.connect(camry)
+        phone.drive(1.0)
+        phone.disconnect(camry)
         phone.wait(parked)
-        assertEquals(listOf("ABC123: 2.9"), phone.trips())
+        assertEquals(listOf("ABC123: 1.9"), phone.trips())
 
         phone.connect(camry)
         assertFalse(isRecording)
@@ -248,8 +252,17 @@ class DriveTest {
         assertEquals(listOf("EasyLog cannot record while it is closed"), phone.notifications())
 
         // On the screen, the app may use the location
-        Robolectric.buildActivity(MainActivity::class.java).create().start()
+        val screen = Robolectric.buildActivity(MainActivity::class.java).create().start()
         phone.connect(camry)
+        assertTrue(isRecording)
+
+        // The recording goes on behind other apps, also when Bluetooth is gone for a moment
+        screen.stop()
+        phone.drive(1.0)
+        phone.disconnect(camry)
+        phone.wait(Duration.ofSeconds(20))
+        phone.connect(camry)
+        phone.drive(1.0)
         assertTrue(isRecording)
     }
 

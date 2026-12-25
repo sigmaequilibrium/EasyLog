@@ -33,6 +33,16 @@ const saved = (changes: Partial<Trip> = {}): Trip =>
     ...changes
   });
 
+/** The same drive as the driver has logged it with two readings of the odometer. */
+const byOdometer = (changes: Partial<Trip> = {}): Trip =>
+  trip('camera', {
+    trackingMode: undefined,
+    start: { value: 45210, timestamp: at('09:31:30') },
+    end: { value: 45228, timestamp: at('09:58:00') },
+    distance: 18,
+    ...changes
+  });
+
 const sum = (trips: Trip[]) => Math.round(trips.reduce((total, { distance }) => total + (distance || 0), 0) * 10) / 10;
 const logged = trip('t1'); // ends at 45210
 
@@ -62,9 +72,9 @@ test('a drive that the app still shows as running ends, and keeps what the drive
 
 test('a trip that the driver started by hand before the car connected is the same drive', () => {
   const start = { value: 45210, timestamp: at('09:21:00') };
-  const byHand = saved({ triggerSource: undefined, start, carConnectedAt: at('09:30:04') });
+  const byHand = saved({ triggerSource: undefined, start });
   assert.equal(addNativeDrives({ trips: [byHand, logged], activeTrip: null, unit: 'km' }, [drive()], fallback).added.length, 0);
-  // Without the car, it was another drive
+  // When it ended before the car connected, it was another drive
   const other = saved({ triggerSource: undefined, start, end: { value: 45215, timestamp: at('09:29:00') }, distance: 5 });
   assert.equal(addNativeDrives({ trips: [other, logged], activeTrip: null, unit: 'km' }, [drive()], fallback).added[0].distance, 18.4);
 });
@@ -95,10 +105,161 @@ test('only the rest of a drive is added when the app saved a first part of it', 
 });
 
 test('the other trips stay as they are', () => {
-  const camera = trip('camera', { trackingMode: undefined, start: { value: 45210, timestamp: at('09:30:05') }, end: { value: 45228, timestamp: at('10:00:00') }, distance: 18 });
+  const camera = byOdometer({ start: { value: 45228, timestamp: at('08:30:00') }, end: { value: 45238, timestamp: at('09:29:00') }, distance: 10 });
   const earlier = saved({ id: 'earlier', start: { value: 45210, timestamp: at('07:00:00') }, end: { value: 45228, timestamp: at('07:30:00') } });
   const { trips } = addNativeDrives({ trips: [camera, earlier, logged], activeTrip: null, unit: 'km' }, [drive()], fallback);
   assert.deepEqual(trips.slice(1), [camera, earlier, logged]);
+});
+
+describe('a drive that the driver logged with the odometer', () => {
+  const addedNextTo = (changes: Partial<Trip>, distanceKm = 18.4) => {
+    const { trips, added } = addNativeDrives({ trips: [byOdometer(changes), logged], activeTrip: null, unit: 'km' }, [drive({ distanceKm })], fallback);
+    assert.deepEqual(trips.slice(-2), [byOdometer(changes), logged]);
+    return added.map(({ distance, start, end }) => [distance, start.value, end!.value]);
+  };
+
+  test('is not added again', () => assert.deepEqual(addedNextTo({}), []));
+
+  test('has the kilometres of the odometer, although the GPS counts others', () => {
+    assert.deepEqual([17.2, 19.3].map(km => addedNextTo({}, km)), [[], []]);
+    // The driver entered the first reading late. It shows that nothing is missing before it.
+    assert.deepEqual(addedNextTo({ start: { value: 45210, timestamp: at('09:35:00') }, end: { value: 45228, timestamp: at('10:00:00') } }, 20), []);
+  });
+
+  test('is added when the reading is from another car', () => assert.deepEqual(addedNextTo({ registrationNumber: 'XYZ789' }), [[18.4, 45210, 45228]]));
+
+  test('is a part of a trip over several drives', () => {
+    const day = { start: { value: 45210, timestamp: at('09:29:00') }, end: { value: 45290, timestamp: at('16:00:00') }, distance: 80 };
+    assert.deepEqual(addedNextTo(day), []);
+  });
+
+  test('is only added where the reading shows a gap', () => {
+    const late = { start: { value: 45218, timestamp: at('09:42:00') }, end: { value: 45224, timestamp: at('09:52:00') }, distance: 6 };
+    assert.deepEqual(addedNextTo(late, 20), [[8, 45210, 45218], [6, 45224, 45230]]);
+  });
+});
+
+describe('a drive that the app has recorded in part', () => {
+  const byHand = (from: string, to: string, distance: number, changes: Partial<Trip> = {}): Trip =>
+    saved({ id: from, triggerSource: undefined, start: { value: 45210, timestamp: at(from) }, end: { value: 45210 + Math.round(distance), timestamp: at(to) }, distance, ...changes });
+  const twenty = drive({ distanceKm: 20, endTime: at('10:00:35') }); // Android waits 35 seconds for the car
+  /** What is added to the logbook next to the trips of the app: kilometres, and from when to when. */
+  const addedTo = (trips: Trip[], driven = twenty) => {
+    const { added } = addNativeDrives({ trips: [...trips, logged], activeTrip: null, unit: 'km' }, [driven], fallback);
+    return added.map(({ distance, start, end }) => [distance, ...[start, end!].map(({ timestamp }) => new Date(timestamp).toLocaleTimeString('en-GB', { timeZone: 'Australia/Sydney' }))]);
+  };
+
+  test('gets the way before the driver tapped Start', () => {
+    for (const kmBeforeCar of [undefined, -8]) {
+      assert.deepEqual(addedTo([byHand('09:42:00', '10:00:00', 12, { kmBeforeCar })]), [[8, '09:30:00', '09:42:00']]);
+      assert.deepEqual(addedTo([byHand('09:42:00', '09:59:40', 12, { kmBeforeCar })]), [[8, '09:30:00', '09:42:00']]);
+    }
+    // Android's count tells it even when the time is short
+    assert.deepEqual(addedTo([byHand('09:30:50', '10:00:00', 19.2, { kmBeforeCar: -0.8 })]), [[0.8, '09:30:00', '09:30:50']]);
+  });
+
+  test('gets what lies between and after the trips of the app', () => {
+    const [first, second] = [byHand('09:35:00', '09:40:00', 5), byHand('09:50:00', '10:00:00', 6)];
+    assert.deepEqual(addedTo([second, first]), [[9, '09:40:00', '09:50:00']]);
+    const counted = [{ ...second, kmBeforeCar: -14 }, { ...first, kmBeforeCar: -2 }];
+    assert.deepEqual(addedTo(counted), [[2, '09:30:00', '09:35:00'], [7, '09:40:00', '09:50:00']]);
+    assert.deepEqual(addedTo([byHand('09:30:05', '09:40:00', 10)]), [[10, '09:40:00', '10:00:35']]);
+  });
+
+  test('gets nothing for a stop with the engine running, or for the last metres', () => {
+    assert.deepEqual(addedTo([byHand('09:33:00', '10:00:00', 20, { kmBeforeCar: 0 })]), []);
+    assert.deepEqual(addedTo([byHand('09:30:05', '09:55:00', 19.9, { kmBeforeCar: 0 })]), []);
+    assert.deepEqual(addedTo([byHand('09:30:05', '09:59:30', 19.7, { kmBeforeCar: 0 })]), []);
+  });
+
+  test('does not count what the driver drove before the car connected', () => {
+    const early = byHand('09:10:00', '09:35:00', 13, { kmBeforeCar: 12 });
+    assert.deepEqual(addedTo([early], drive({ distanceKm: 11 })), [[10, '09:35:00', '10:00:00']]);
+    // The car connected a bit later than the driver tapped Start. Older versions did not note it.
+    assert.deepEqual(addedTo([byHand('09:28:30', '10:00:00', 20)]), []);
+    // The trip before, whose end the app noticed a moment after Android had begun this drive
+    assert.deepEqual(addedTo([byHand('09:00:00', '09:30:02', 15, { kmBeforeCar: 0 })])[0][0], 20);
+  });
+
+  test('goes on at the reading of the part before', () => {
+    const readings = (own: Trip, later: Trip[] = []) => {
+      const { trips } = addNativeDrives({ trips: [...later, own, logged], activeTrip: null, unit: 'km' }, [twenty], fallback);
+      return trips.filter(({ id }) => id !== 't1').map(({ start, end }) => [start.value, end!.value]);
+    };
+    const pending = { kmBeforeCar: -8, verificationStatus: 'pending' as const };
+    const own = byHand('09:42:00', '10:00:00', 12, pending);
+    const next = byHand('11:00:00', '11:20:00', 7, { ...pending, start: { value: 45222, timestamp: at('11:00:00') }, end: { value: 45229, timestamp: at('11:20:00') } });
+    assert.deepEqual(readings(own, [next]), [[45210, 45218], [45230, 45237], [45218, 45230]]);
+    // A reading of the driver stays: the one that was typed at the start, or the one of a verified trip
+    const typed = { ...own, start: { ...own.start, value: 45217 }, end: { ...own.end!, value: 45229 } };
+    assert.deepEqual(readings(typed), [[45210, 45217], [45217, 45229]]);
+    const afterMissedTrip = { ...own, start: { ...own.start, value: 45318 }, end: { ...own.end!, value: 45330 } };
+    assert.deepEqual(readings(afterMissedTrip), [[45310, 45318], [45318, 45330]]);
+    assert.deepEqual(readings({ ...own, verificationStatus: 'verified' }), [[45210, 45218], [45210, 45222]]);
+    // The driver typed the reading at the end. It holds the way before the start as well.
+    assert.deepEqual(readings({ ...own, distance: 20, end: { ...own.end!, value: 45230 }, isEndTyped: true }), [[45210, 45230]]);
+  });
+
+  test('is complete with the missed trip that the driver has added', () => {
+    const missed = byOdometer({ start: { value: 45210, timestamp: logged.end!.timestamp }, end: { value: 45218, timestamp: at('09:42:00') }, distance: 8 });
+    const own = byHand('09:42:00', '10:00:00', 12, { kmBeforeCar: -8, start: { value: 45218, timestamp: at('09:42:00') } });
+    assert.deepEqual(addedTo([own, missed]), []);
+  });
+});
+
+describe('a trip that is still running after the drive', () => {
+  /** The running trip as a recording holds it: in the car since 9:30, with the last position at a time. */
+  const goingOn = (lastFix: string, recording: Trip['recording'] = {}, changes: Partial<Trip> = {}): Trip =>
+    runningTrip('own', {
+      triggerSource: 'bluetooth',
+      start: { value: 45210, timestamp: at('09:30:05') },
+      distance: 23,
+      kmBeforeCar: 0,
+      recording: { countedTo: { latitude: -33.8, longitude: 151, time: Date.parse(at(lastFix)), km: 23 }, android: { km: 18.4, kmBefore: 0 }, ...recording },
+      ...changes
+    });
+  const merge = (activeTrip: Trip, drives = [drive()]) => addNativeDrives({ trips: [logged], activeTrip, unit: 'km' }, drives, fallback);
+
+  test('goes on when the car came back or the driver resumed it, and holds the drive', () => {
+    const { trips, activeTrip } = merge(goingOn('10:00:20', { android: { km: 2, kmBefore: 19 }, goesOnSince: at('10:00:20') }));
+    assert.deepEqual(trips, [logged]);
+    assert.deepEqual([activeTrip!.id, activeTrip!.distance, activeTrip!.kmBeforeCar], ['own', 23, 19]);
+    // The next drive on Android's list ends it
+    const next = drive({ distanceKm: 6, startTime: at('10:00:20'), endTime: at('10:10:00') });
+    const ended = merge({ ...activeTrip!, distance: 21 }, [next]);
+    assert.equal(ended.activeTrip, null);
+    assert.deepEqual([ended.trips[0].distance, ended.trips[0].end!.value], [25, 45235]);
+  });
+
+  test('goes on when only Android has stopped recording', () => {
+    const { trips, activeTrip } = merge(goingOn('10:04:00'));
+    assert.deepEqual(trips, [logged]);
+    // Android's next recording begins at 0, after what the trip has by then
+    assert.deepEqual([activeTrip!.kmBeforeCar, activeTrip!.recording!.android], [undefined, undefined]);
+    assert.equal(merge(activeTrip!).activeTrip, activeTrip);
+  });
+
+  test('ends when the car is gone, or when the app has recorded nothing since then', () => {
+    const carGone = { time: at('10:00:00'), km: 18.4, routePoints: 0 };
+    for (const running of [goingOn('10:00:20', { carGone }), goingOn('09:59:58')]) {
+      const { trips, activeTrip } = merge(running);
+      assert.equal(activeTrip, null);
+      assert.deepEqual([trips.length, trips[0].id, trips[0].distance], [2, 'own', 18.4]);
+    }
+  });
+
+  test('starts at the reading after the part of the drive before it', () => {
+    const since = { goesOnSince: at('10:00:20'), android: undefined };
+    const { trips, activeTrip } = merge(goingOn('10:04:00', since, { triggerSource: undefined, start: { value: 45210, timestamp: at('09:40:00') }, kmBeforeCar: -8 }));
+    assert.deepEqual(trips.map(({ distance, start, end }) => [distance, start.value, end!.value]), [[8, 45210, 45218], [10, 45200, 45210]]);
+    assert.equal(activeTrip!.start.value, 45218);
+  });
+
+  test('is the next one when the driver starts it while Android still waits for the car', () => {
+    const next = goingOn('10:00:10', {}, { triggerSource: undefined, start: { value: 45228, timestamp: at('09:59:50') }, distance: 0, kmBeforeCar: -18.4 });
+    const { trips, activeTrip } = merge(next);
+    assert.deepEqual([trips.length, trips[0].distance, activeTrip!.id, activeTrip!.kmBeforeCar], [2, 18.4, 'own', undefined]);
+  });
 });
 
 test('two drives become two trips with one odometer after the other', () => {
@@ -151,10 +312,10 @@ describe('the type of a drive', () => {
 test('the kilometres before the car connected are part of the trip that was started by hand', () => {
   const running = runningTrip('own', {
     start: { value: 45210, timestamp: at('09:21:00') },
-    carConnectedAt: at('09:30:04'),
     distance: 9,
     // Android has begun its count twice: at the first connection, and again after 8.4 km
-    recording: { kmBeforeCar: 2.4, android: { km: 0.6, kmBefore: 8.4 } }
+    kmBeforeCar: 2.4,
+    recording: { android: { km: 0.6, kmBefore: 8.4 } }
   });
   const { trips, activeTrip } = addNativeDrives({ trips: [logged], activeTrip: running, unit: 'km' }, [drive()], fallback);
   assert.equal(activeTrip, null);

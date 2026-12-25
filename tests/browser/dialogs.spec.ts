@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
-import { dialog, expect, longStreet, runningTrip, test, trip } from './app';
+import { positionsOf, straight } from '../support/drive';
+import { bluetooth, dialog, disconnect, expect, longStreet, runningTrip, test, trip, wait } from './app';
 
 const here = { latitude: -33.8, longitude: 151 };
 const cars = { easylog_vehicles: ['ABC123', 'NEW777'] };
@@ -81,6 +82,25 @@ test('a gap in the odometer is asked about while the GPS trip is running already
   await page.getByRole('button', { name: 'Save Trip' }).click();
   await expect.poll(async () => (await app.stored('easylog_trips'))[0]).toMatchObject({ start: { value: 45210 }, end: { value: 45300 }, distance: 90 });
   expect((await app.stored('easylog_active_trip')).start.value).toBe(45300);
+});
+
+test('a missed trip that the driver logs after the next one lies before that one', async ({ page, open }) => {
+  const app = await open({ storage: bluetooth(), position: here, answer: longStreet });
+  await openStart(page);
+  await odometer(page).fill('45300');
+  await startTracking(page);
+  await expect(page.getByText('Missed Trip Detected')).toBeVisible();
+  const positions = positionsOf(straight(60));
+  await page.clock.setFixedTime(positions.at(-1)!.time);
+  await app.moveTo(...positions);
+  await disconnect(page);
+  await wait(page, 36);
+  await page.getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('button', { name: 'Log Missed Trip' }).click();
+  await page.getByRole('button', { name: 'Save Trip' }).click();
+  await expect.poll(async () => (await app.stored('easylog_trips')).map(({ start, end }: any) => [start.value, end.value])).toEqual([[45210, 45300], [45300, 45303], [45200, 45210]]);
+  await openStart(page);
+  await expect(odometer(page)).toHaveValue('45303');
 });
 
 test('a personal trip stays personal, whatever the suggestion says', async ({ page, open }) => {

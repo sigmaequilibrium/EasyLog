@@ -82,6 +82,7 @@ class CarBluetoothReceiver : BroadcastReceiver() {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val isPassengerMode = prefs.getBoolean(KEY_PASSENGER_MODE, false)
         val car = findCar(context, deviceAddress, listOf(shownName, deviceName))
+        val isCarOfDrive = deviceAddress.equals(EasyLogTrackingService.activeDrive(context)?.optString("macAddress"), ignoreCase = true)
 
         Log.d(TAG, "Bluetooth Action: $action on device: $shownName ($deviceAddress)")
 
@@ -100,16 +101,22 @@ class CarBluetoothReceiver : BroadcastReceiver() {
                     return
                 }
 
-                // Passenger mode only keeps a new drive from starting. A drive that is running still has to end.
-                if (isPassengerMode) {
+                val vehicleRego = car.optString("vehicleReg").ifEmpty { "MY-CAR" }
+                val isSameDrive = EasyLogTrackingService.isTrackingActive && isCarOfDrive
+
+                // Passenger mode only keeps a new drive from starting. The one that is running goes on when its car comes back.
+                if (isPassengerMode && !isSameDrive) {
                     Log.i(TAG, "Passenger mode active. Skipping automatic trip tracking.")
+                    // So does a trip that the driver has started by hand. Only the web app knows of it.
+                    MainActivity.instance?.runOnUiThread {
+                        MainActivity.instance?.notifyJsBluetoothConnected(shownName, deviceAddress, vehicleRego)
+                    }
                     return
                 }
 
                 Log.i(TAG, "🚗 Car Bluetooth Connected! Starting GPS Drive Service...")
-                val vehicleRego = car.optString("vehicleReg").ifEmpty { "MY-CAR" }
 
-                if (mayRecordDrive(context)) {
+                if (isSameDrive || mayRecordDrive(context)) {
                     // Start the GPS Foreground Tracking Service immediately. It tells the web app.
                     val serviceIntent = Intent(context, EasyLogTrackingService::class.java).apply {
                         this.action = EasyLogTrackingService.ACTION_START_TRACKING
@@ -156,12 +163,8 @@ class CarBluetoothReceiver : BroadcastReceiver() {
                         .apply()
                 }
 
-                // Only the car that is being recorded can end the drive. Headphones or a second car cannot.
-                val drive = EasyLogTrackingService.activeDrive(context)
-                val isCarOfDrive = deviceAddress.equals(drive?.optString("macAddress"), ignoreCase = true)
-
                 if (EasyLogTrackingService.isTrackingActive) {
-                    if (!isCarOfDrive) return
+                    if (!isCarOfDrive) return // headphones or a second car do not end the drive
                     Log.i(TAG, "🛑 Car Bluetooth link dropped (engine crank or car stopped). Requesting graceful stop with 35s reconnect grace period...")
 
                     // Request graceful stop from EasyLogTrackingService (handles 35s engine-crank grace window)
