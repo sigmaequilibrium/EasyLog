@@ -38,6 +38,30 @@ for (const [label, isItinerant, type, notes] of [
   });
 }
 
+test('only the switch and another work type change the Itinerant Worker Mode', async ({ page, open }) => {
+  const app = await open({ storage: { easylog_home_work_config: settings } });
+  const mode = async () => (await app.stored('easylog_home_work_config')).itinerantWorkerMode;
+  await page.getByTitle('Settings', { exact: true }).click();
+  await page.getByRole('button', { name: /2\. Work/ }).click();
+  await page.getByTitle('Reset to role default recommended reasons').click();
+  await expect(page.getByText(/^Reset reasons to standard/)).toBeVisible();
+  expect(await mode()).toBe(false);
+
+  await page.getByRole('button', { name: /Trades & Mobile Maintenance/ }).click();
+  await expect(page.getByText('Switched to Trades & Mobile Maintenance. Itinerant Worker Mode is on now. Trips between home and clients count as work.')).toBeVisible();
+  expect(await mode()).toBe(true);
+});
+
+test('the Itinerant Worker Mode of the home settings stays on when the driver changes the trip reasons', async ({ page, open }) => {
+  const app = await open({ storage: { easylog_home_work_config: { ...settings, itinerantWorkerMode: true } } });
+  await page.getByTitle('Settings', { exact: true }).click();
+  await page.getByRole('button', { name: /2\. Work/ }).click();
+  await expect(page.getByText('Active: Auto-Personal Ignored')).toBeVisible();
+  await page.getByRole('button', { name: 'Untick All' }).click();
+  await expect(page.getByText('All trip reasons unticked')).toBeVisible();
+  expect((await app.stored('easylog_home_work_config')).itinerantWorkerMode).toBe(true);
+});
+
 test('the business trip that the driver picked at home stays one', async ({ page, open }) => {
   const app = await open({ position: atHome, answer: longStreet, storage: { easylog_home_work_config: settings } });
   await page.getByRole('button', { name: /Start GPS Trip/ }).click();
@@ -48,6 +72,28 @@ test('the business trip that the driver picked at home stays one', async ({ page
   await page.getByRole('button', { name: 'Save to Logbook' }).click();
   await expect.poll(async () => (await app.stored('easylog_trips'))[0].tripType).toBe('work');
 });
+
+for (const [moment, type, notes] of [['start', 'Work', ''], ['end', 'Work', ''], ['start', 'Personal', 'Personal: Originating from Home']]) {
+  test(`${type}, tapped in the scanner at the ${moment} of a trip, stays when the trip gets the address of home`, async ({ page, open }) => {
+    const app = await open({ storage: { easylog_tracking_mode: 'camera', easylog_home_work_config: settings } });
+    const scan = async (now: string, reading: string) => {
+      await page.getByRole('button', { name: /Enter Odometer Reading Manually/ }).click();
+      await dialog(page).locator('input[type="number"]').first().fill(reading);
+      if (now === moment) await dialog(page).getByRole('button', { name: type, exact: true }).click();
+      await page.getByRole('button', { name: /Confirm Reading/ }).click();
+    };
+    await page.getByRole('button', { name: /^Start (New )?Trip/ }).first().click();
+    await scan('start', '45210');
+    await page.getByRole('button', { name: /^End Trip/ }).first().click();
+    await scan('end', '45240');
+    await page.getByRole('button', { name: 'Done' }).click();
+
+    await page.getByRole('button', { name: /Review & Commit/ }).click();
+    await dialog(page).getByRole('button', { name: 'Choose' }).first().click();
+    await dialog(page).getByRole('button', { name: /Home/ }).first().click();
+    await expect.poll(async () => (await app.stored('easylog_trips'))[0]).toMatchObject({ startLocation: { address: home.address }, tripType: type.toLowerCase(), notes });
+  });
+}
 
 test('a position that only the internet address gives becomes neither Home nor the address of a trip', async ({ page, open }) => {
   const answer = (url: URL) => (url.host === 'ipapi.co' ? { latitude: -33.8675, longitude: 151.207, city: 'Sydney' } : longStreet(url));

@@ -217,7 +217,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const hwConfig = getStoredHomeWorkConfig();
       saveHomeWorkConfig({ ...hwConfig, itinerantWorkerMode: updated.itinerantWorkerMode });
     } catch (e) {}
-    showNotification?.(`Switched to ${WORK_PROFILES_METADATA[type].title}`, 'success');
+    const mode = updated.itinerantWorkerMode
+      ? 'Itinerant Worker Mode is on now. Trips between home and clients count as work.'
+      : 'Itinerant Worker Mode is off now.';
+    const isModeNew = updated.itinerantWorkerMode !== workProfile.itinerantWorkerMode;
+    showNotification?.(`Switched to ${WORK_PROFILES_METADATA[type].title}${isModeNew ? `. ${mode}` : ''}`, 'success');
   };
 
   const handleToggleReason = (reasonId: string, currentVal: boolean) => {

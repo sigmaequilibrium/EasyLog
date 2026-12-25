@@ -58,3 +58,11 @@ test('the map and the editor start from what the card shows', async ({ page, ope
   await page.getByRole('button', { name: 'Save Trip' }).click();
   await expect.poll(() => app.stored('easylog_trips')).toMatchObject([{ tripType: 'personal', clientName: 'Smith', notes: 'Quote for the roof', distance: 10 }]);
 });
+
+test('the map shows the type of a card that the driver has not touched', async ({ page, open }) => {
+  await open({ trips: [pending('p1', { startLocation: home })], storage });
+  await openQueue(page);
+  await expect(page.getByText('0 Work, 1 Personal')).toBeVisible();
+  await card(page, 0).button('Map').click();
+  await expect(page.getByRole('heading', { name: 'Trip Route Map' }).locator('xpath=following-sibling::span')).toHaveText('personal');
+});

@@ -74,6 +74,10 @@ export function fillEmptyFields(prediction: TripPrediction, clientName = '', not
   };
 }
 
+/** Why an earlier trip was made. The note that the Android app writes only tells how it has recorded the drive. */
+const reasonOf = ({ notes }: Trip): string | undefined =>
+  /^Recorded (hands-free|in background) via car Bluetooth/.test(notes ?? '') ? undefined : notes;
+
 /**
  * Predicts trip tags using server Gemini API, with instant local heuristic fallback.
  */
@@ -149,7 +153,7 @@ export async function predictTripTag(
           endAddress: t.endLocation?.address,
           tripType: t.tripType,
           clientName: t.clientName,
-          notes: t.notes
+          notes: reasonOf(t)
         }))
       }),
       signal: controller.signal
@@ -182,7 +186,7 @@ export async function predictTripTag(
         confidence: 90,
         predictedClient: match.clientName || '',
         predictedCategory: match.tripType === 'personal' ? 'Personal' : 'Repeat Client',
-        predictedReason: match.notes || 'Trip to recurring destination',
+        predictedReason: reasonOf(match) || 'Trip to recurring destination',
         tags: [match.tripType === 'personal' ? 'Personal' : 'Work', 'Repeat Visit'],
         explanation: `Destination matches previous trip to ${match.clientName || endSnippet}.`
       };

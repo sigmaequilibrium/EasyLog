@@ -44,6 +44,26 @@ test('a running trip is converted as well', async ({ page, open }) => {
   await expect(page.getByText('7.8 mi')).toBeVisible();
 });
 
+for (const [name, changes] of [['GPS', { distance: 0.3 }], ['camera', { trackingMode: undefined, distance: undefined }]] as const) {
+  test(`a short ${name} trip can be saved after its start was converted to miles`, async ({ page, open }) => {
+    const app = await open({ storage: { easylog_active_trip: runningTrip('a1', { ...changes, start: { ...runningTrip('a1').start, value: 45202 } }) } });
+    await chooseUnit(page, /Imperial/);
+    await answer(page, /^Convert the numbers/);
+    await page.getByRole('button', { name: /^End Trip/ }).first().click();
+    if (name === 'GPS') {
+      await expect(page.getByText('28,087.2', { exact: true })).toHaveCount(2);
+      await page.getByRole('button', { name: 'Save to Logbook' }).click();
+    } else {
+      // The dashboard has no decimals
+      await page.getByRole('button', { name: /Enter Odometer Reading Manually/ }).click();
+      await page.locator('input[type="number"]').first().fill('28087');
+      await page.getByRole('button', { name: /Confirm Reading/ }).click();
+    }
+    const saved = async () => (await app.stored('easylog_trips')).find(({ id }: { id: string }) => id === 'a1');
+    await expect.poll(saved).toMatchObject({ start: { value: 28087.221 }, end: { value: 28087.221 }, distance: name === 'GPS' ? 0.2 : 0 });
+  });
+}
+
 test('the note of a calibration has the unit of the logbook', async ({ page, open }) => {
   const app = await open({ storage: { easylog_unit: 'mi', easylog_vehicles: ['ABC123', 'NEW777'] } });
   for (const [car, reading] of [['ABC123', '45220'], ['NEW777', '5000']]) {

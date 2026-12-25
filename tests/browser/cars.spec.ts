@@ -76,6 +76,22 @@ test('a second car in the Bluetooth settings gets its own device', async ({ page
   await expect.poll(devices).toEqual([['ABC123', 'Toyota Touch 2'], ['NEW777', 'Mazda Connect']]);
 });
 
+test('a new plate in the start form counts without a tap on its check mark, with the odometer of that car', async ({ page, open }) => {
+  const app = await open({ trips: [trip('t1'), old], storage: { easylog_vehicles: ['ABC123'] } });
+  await page.getByRole('button', { name: /Start GPS Trip/ }).click();
+  const [plate, odometer] = [dialog(page).getByPlaceholder('e.g. ABC-123'), dialog(page).locator('input[type="number"]')];
+  await expect(odometer).toHaveValue('45210');
+  await dialog(page).getByRole('button', { name: 'Add', exact: true }).click();
+  await plate.fill('old001');
+  await expect(odometer).toHaveValue('510');
+  await plate.fill('new 456');
+  await expect(odometer).toHaveValue('0');
+  await odometer.fill('1000');
+  await page.getByRole('button', { name: 'Start Live GPS Tracking' }).click();
+  await expect.poll(() => app.stored('easylog_active_trip')).toMatchObject({ registrationNumber: 'NEW 456', start: { value: 1000 } });
+  expect(await app.stored('easylog_vehicles')).toEqual(['ABC123', 'NEW 456', 'OLD001']);
+});
+
 for (const [name, openForm] of [
   ['editor', (page: Page) => page.getByRole('button', { name: 'Add Trip' }).click()],
   ['calibration window', (page: Page) => page.getByTitle(/calibrat/i).first().click()]

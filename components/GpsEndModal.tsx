@@ -7,6 +7,7 @@ import { getEnabledTripReasons } from '../services/tripReasonsService';
 import { evaluateTripPurpose } from '../services/locationConfigService';
 import { endAt } from '../services/liveTrip';
 import { fillMissingAddresses, findAddresses, findMissingAddresses, isMissingAddress, locationOf, TripEnd, withAddress, withAddresses } from '../services/tripLocations';
+import { isBeforeStart, parseOdometer } from '../services/odometerReading';
 import { formatDistance, roundDistance } from '../services/units';
 import { AddressChooserModal } from './AddressChooserModal';
 
@@ -55,11 +56,12 @@ export const GpsEndModal: React.FC<GpsEndModalProps> = ({
   const [quickReasons] = useState(() => getEnabledTripReasons());
 
   const trackedDistance = ended.distance || 0;
-  const calculatedReading = Math.round(trip.start.value + trackedDistance);
-  const typedReading = parseInt(typedEndOdo ?? '', 10);
-  const endReading = Number.isNaN(typedReading) ? calculatedReading : typedReading;
-  const isImpossible = endReading < trip.start.value; // the odometer never goes backwards
-  const distance = Number.isNaN(typedReading) || isImpossible ? trackedDistance : roundDistance(typedReading - trip.start.value);
+  // What the driver types replaces the calculated reading, unless it is impossible
+  const typedReading = parseOdometer(typedEndOdo ?? '');
+  const isImpossible = isBeforeStart(typedReading, trip.start.value);
+  const isEndTyped = !Number.isNaN(typedReading) && !isImpossible;
+  const endReading = isEndTyped ? Math.max(typedReading, trip.start.value) : ended.end!.value;
+  const distance = isEndTyped ? roundDistance(endReading - trip.start.value) : trackedDistance;
 
   // The driver's choice counts first, then the home and work rules. A suggestion is a guess: it never makes a personal trip a business one.
   const purpose = evaluateTripPurpose(startLocation, endLocation);
@@ -114,7 +116,7 @@ export const GpsEndModal: React.FC<GpsEndModalProps> = ({
     };
   }, []);
 
-  /** The trip as it is shown here. The calculated reading takes the place of an impossible one. */
+  /** The trip as it is shown here, with the calculated reading in place of an impossible one. */
   const reviewedTrip: Trip = {
     ...ended,
     distance,
@@ -122,7 +124,7 @@ export const GpsEndModal: React.FC<GpsEndModalProps> = ({
     isTypeChosen: tappedType !== null || trip.isTypeChosen || undefined,
     clientName: clientName.trim(),
     notes: notes.trim(),
-    end: { value: isImpossible ? calculatedReading : endReading, timestamp: stop.time, location: endLocation }
+    end: { value: endReading, timestamp: stop.time, location: endLocation }
   };
 
   useEffect(() => {
@@ -213,7 +215,7 @@ export const GpsEndModal: React.FC<GpsEndModalProps> = ({
                 {isEditingOdo ? (
                   <input
                     type="number"
-                    value={typedEndOdo ?? endReading}
+                    value={typedEndOdo ?? roundDistance(endReading)}
                     onChange={(e) => {
                       setTypedEndOdo(e.target.value);
                       setError(null);
@@ -223,7 +225,7 @@ export const GpsEndModal: React.FC<GpsEndModalProps> = ({
                   />
                 ) : (
                   <div className="text-base font-mono font-bold text-indigo-700">
-                    {endReading.toLocaleString()}
+                    {formatDistance(isImpossible ? typedReading : endReading)}
                   </div>
                 )}
               </div>

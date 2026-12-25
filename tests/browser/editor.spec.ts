@@ -67,6 +67,20 @@ test('the places chosen in the editor are saved with their coordinates', async (
   });
 });
 
+test('an address that the driver empties is gone, together with its coordinates', async ({ page, open }) => {
+  const app = await open({ trips: [trip('t1', { startLocation: undefined, start: { ...trip('t1').start, location: trip('t1').startLocation } })] });
+  const removes = dialog(page).getByText('Saving also removes the GPS coordinates of this place.');
+  await page.getByTitle('Edit Trip').click();
+  await expect(removes).toHaveCount(0);
+  await dialog(page).getByPlaceholder(/12 Smith St, Parramatta/).fill('');
+  await expect(removes).toHaveCount(1);
+  await page.getByRole('button', { name: 'Save Trip' }).click();
+  const [saved] = await app.stored('easylog_trips');
+  expect([saved.startLocation, saved.start.location]).toEqual([undefined, undefined]);
+  expect(saved.endLocation).toEqual(trip('t1').endLocation);
+  await expect(page.getByText('No Start Address')).toBeVisible();
+});
+
 test('a trip cannot end before it starts', async ({ page, open }) => {
   const app = await open();
   await page.getByTitle('Edit Trip').click();

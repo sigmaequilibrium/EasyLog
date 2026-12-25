@@ -1,4 +1,5 @@
 import { TripReason, WorkProfileType, WorkProfileConfig } from '../types';
+import { getStoredHomeWorkConfig } from './locationConfigService';
 
 export const STORAGE_KEY_WORK_PROFILE = 'easylog_work_profile_config';
 
@@ -170,7 +171,8 @@ export function getStoredWorkProfileConfig(): WorkProfileConfig {
   } catch (e) {
     console.warn('Error reading stored work profile config', e);
   }
-  return getDefaultWorkProfileConfig();
+  // The home settings can have the mode already
+  return { ...getDefaultWorkProfileConfig(), itinerantWorkerMode: getStoredHomeWorkConfig().itinerantWorkerMode };
 }
 
 /**
@@ -210,7 +212,8 @@ export function getEnabledTripReasons(): TripReason[] {
 }
 
 /**
- * Switches the active work profile, optionally preserving existing custom reasons
+ * Switches the active work profile, optionally preserving existing custom reasons.
+ * Another work type brings its own itinerant mode. The same one again only brings its reasons back.
  */
 export function switchWorkProfile(
   newType: WorkProfileType,
@@ -225,7 +228,7 @@ export function switchWorkProfile(
   const updatedConfig: WorkProfileConfig = {
     profileType: newType,
     reasons: [...newPresetReasons, ...customReasons],
-    itinerantWorkerMode: meta.isItinerantByDefault
+    itinerantWorkerMode: newType === current.profileType ? current.itinerantWorkerMode : meta.isItinerantByDefault
   };
 
   saveWorkProfileConfig(updatedConfig);

@@ -93,8 +93,12 @@ export const GpsStartModal: React.FC<GpsStartModalProps> = ({
     acquireLocation();
   }, [isOpen]);
 
+  // A new plate counts as soon as it is typed, also without a tap on its check mark
+  const newVehicle = isAddingVehicle ? newVehicleInput.trim().toUpperCase() : '';
+  const vehicle = newVehicle || selectedVehicle;
+
   // The last trip of the car gives the starting odometer until the driver types one
-  const startOdo = typedOdo ?? String(lastKnownOdoForVehicle(selectedVehicle) ?? 0);
+  const startOdo = typedOdo ?? String(lastKnownOdoForVehicle(vehicle) ?? 0);
 
   // Without an exact position, the trip starts at the first one that comes after the tap on Start
   const isExact = isExactPlace(currentLocation);
@@ -113,10 +117,9 @@ export const GpsStartModal: React.FC<GpsStartModalProps> = ({
   };
 
   const handleAddNewVehicle = () => {
-    if (newVehicleInput.trim()) {
-      const formatted = newVehicleInput.trim().toUpperCase();
-      onAddVehicle(formatted);
-      handleVehicleChange(formatted);
+    if (newVehicle) {
+      onAddVehicle(newVehicle);
+      handleVehicleChange(newVehicle);
       setNewVehicleInput('');
       setIsAddingVehicle(false);
     }
@@ -134,7 +137,7 @@ export const GpsStartModal: React.FC<GpsStartModalProps> = ({
 
     onStartGpsTrip({
       startOdo: odoValue,
-      vehicle: selectedVehicle,
+      vehicle,
       tripType,
       isTypeChosen: tappedType !== null,
       clientName: clientName.trim(),

@@ -101,7 +101,7 @@ export const TripVerificationModal: React.FC<TripVerificationModalProps> = ({
     );
     let defaultType: 'work' | 'personal' = trip.tripType || 'work';
     let defaultNotes = trip.notes || '';
-    if (hwEval.recommendedType === 'personal' && !trip.isTypeChosen) {
+    if (hwEval.recommendedType === 'personal' && (!trip.isTypeChosen || trip.tripType === 'personal')) {
       defaultType = 'personal';
       if (!defaultNotes || defaultNotes === 'General Business') {
         defaultNotes = hwEval.reason || 'Personal: Trip to/from Home';
@@ -164,7 +164,7 @@ export const TripVerificationModal: React.FC<TripVerificationModalProps> = ({
 
   const handleViewMap = (trip: Trip) => {
     // The map can change the type, client and notes too, so it has to start from what the card shows
-    if (!editedTrips[trip.id] || saveDrafts([trip])) onViewMap?.(trip);
+    if (saveDrafts([trip])) onViewMap?.(trip);
   };
 
   const handleOpenFullEditor = (trip: Trip) => {

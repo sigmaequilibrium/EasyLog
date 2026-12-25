@@ -359,6 +359,7 @@ export default function App() {
     clientName?: string;
     tripType?: 'work' | 'personal';
     registrationNumber?: string;
+    isTypeChosen?: boolean;
   } | null>(null);
   const [missedTripData, setMissedTripData] = useState<{
     gap: number;
@@ -781,7 +782,8 @@ export default function App() {
     // Unchanging MAC address is prioritized first, then friendly device name
     const device = triggeredByDevice || macAddress;
     const match = getVehicleForBluetoothDevice(triggeredByDevice, bluetoothConfig, macAddress);
-    const car = (customVehicle || match?.vehicleReg)?.toUpperCase();
+    // The plate in an automation link can be older than the one that the car has now
+    const car = (match?.vehicleReg || customVehicle)?.toUpperCase();
     if (device && !car) {
       showNotification(`"${device}" belongs to no car, so no trip was started.`, "error");
       return;
@@ -967,7 +969,7 @@ export default function App() {
     return true;
   };
 
-  const handleScanComplete = (value: number, imageUrl: string, notes?: string, clientName?: string, tripType?: 'work' | 'personal', registrationNumber?: string) => {
+  const handleScanComplete = (value: number, imageUrl: string, notes?: string, clientName?: string, tripType?: 'work' | 'personal', registrationNumber?: string, isTypeChosen?: boolean) => {
     
     if (registrationNumber) {
       updateVehiclesList(registrationNumber);
@@ -977,27 +979,26 @@ export default function App() {
       // --- MISSED TRIP DETECTION LOGIC ---
       const missedTrip = registrationNumber && findMissedTrip(registrationNumber, value);
       if (missedTrip) {
-        setPendingStartTrip({ value, imageUrl, notes, clientName, tripType, registrationNumber });
+        setPendingStartTrip({ value, imageUrl, notes, clientName, tripType, registrationNumber, isTypeChosen });
         setMissedTripData(missedTrip);
         setShowScanner(false);
         setShowMissedTripAlert(true);
         return;
       }
 
-      createNewActiveTrip({ value, imageUrl, notes, clientName, tripType, registrationNumber });
+      createNewActiveTrip({ value, imageUrl, notes, clientName, tripType, registrationNumber, isTypeChosen });
     } else {
       // END TRIP LOGIC
       if (!activeTrip) return;
 
+      const finalStartVal = activeTrip.start.value;
       const reading: OdometerReading = {
-        value,
+        value: Math.max(value, finalStartVal), // the start can have decimals, the dashboard has none
         timestamp: new Date().toISOString(),
         imageUrl
       };
 
-      const finalStartVal = activeTrip.start.value;
-      
-      const distance = roundDistance(value - finalStartVal);
+      const distance = roundDistance(reading.value - finalStartVal);
       const finalNotes = notes ? notes : activeTrip.notes;
       const finalClientName = clientName ? clientName : activeTrip.clientName;
       const finalTripType = tripType ? tripType : (activeTrip.tripType || 'work');
@@ -1010,12 +1011,13 @@ export default function App() {
             value: finalStartVal,
         },
         end: reading,
-        distance: distance < 0 ? 0 : distance,
+        distance,
         status: 'completed',
         verificationStatus: 'pending',
         notes: finalNotes,
         clientName: finalClientName,
         tripType: finalTripType,
+        isTypeChosen: isTypeChosen || activeTrip.isTypeChosen,
         registrationNumber: finalReg
       };
 
@@ -1029,7 +1031,7 @@ export default function App() {
     }
   };
 
-  const createNewActiveTrip = (data: { value: number, imageUrl: string, notes?: string, clientName?: string, tripType?: 'work' | 'personal', registrationNumber?: string }) => {
+  const createNewActiveTrip = (data: { value: number, imageUrl: string, notes?: string, clientName?: string, tripType?: 'work' | 'personal', registrationNumber?: string, isTypeChosen?: boolean }) => {
       const reading: OdometerReading = {
         value: data.value,
         timestamp: new Date().toISOString(),
@@ -1043,6 +1045,7 @@ export default function App() {
         notes: data.notes,
         clientName: data.clientName,
         tripType: data.tripType || 'work',
+        isTypeChosen: data.isTypeChosen || undefined,
         registrationNumber: data.registrationNumber
       };
       if (startTrip(newTrip)) {

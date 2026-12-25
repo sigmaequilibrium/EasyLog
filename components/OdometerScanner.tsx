@@ -21,7 +21,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { extractOdometerReading } from '../services/geminiService';
-import { parseOdometer } from '../services/odometerReading';
+import { isBeforeStart, parseOdometer } from '../services/odometerReading';
 import { formatDistance } from '../services/units';
 import { Trip } from '../types';
 import {
@@ -37,7 +37,8 @@ interface OdometerScannerProps {
     notes?: string,
     clientName?: string,
     tripType?: 'work' | 'personal',
-    registrationNumber?: string
+    registrationNumber?: string,
+    isTypeChosen?: boolean // The driver has tapped the type
   ) => void;
   onCancel: () => void;
   mode: 'start' | 'end';
@@ -148,7 +149,8 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
   const typedReadingRef = useRef('');
   const [notes, setNotes] = useState<string>(initialData?.notes || '');
   const [clientName, setClientName] = useState<string>(initialData?.clientName || '');
-  const [tripType, setTripType] = useState<'work' | 'personal'>(initialData?.tripType || 'work');
+  const [tappedType, setTappedType] = useState<'work' | 'personal' | null>(null);
+  const tripType = tappedType ?? initialData?.tripType ?? 'work';
   const [selectedVehicle, setSelectedVehicle] = useState<string>(
     propSelectedVehicle || (initialData ? initialData.registrationNumber || '' : vehicles[0] ?? '')
   );
@@ -551,7 +553,7 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
     }
 
     if (mode === 'end' && initialData) {
-      if (finalValue < initialData.start.value) {
+      if (isBeforeStart(finalValue, initialData.start.value)) {
         setError(`Value cannot be less than start (${formatDistance(initialData.start.value)} ${distanceUnit})`);
         return;
       }
@@ -568,7 +570,8 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
         notes,
         clientName,
         tripType,
-        finalVehicle
+        finalVehicle,
+        tappedType !== null
       );
     }
   };
@@ -1020,7 +1023,7 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
                 <div className="grid grid-cols-2 gap-2 p-1 bg-gray-100 rounded-xl">
                   <button
                     type="button"
-                    onClick={() => setTripType('work')}
+                    onClick={() => setTappedType('work')}
                     className={`flex items-center justify-center py-2 text-xs font-bold rounded-lg transition ${
                       tripType === 'work' ? 'bg-white text-indigo-600 shadow-xs' : 'text-gray-500 hover:text-gray-800'
                     }`}
@@ -1030,7 +1033,7 @@ export const OdometerScanner: React.FC<OdometerScannerProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setTripType('personal')}
+                    onClick={() => setTappedType('personal')}
                     className={`flex items-center justify-center py-2 text-xs font-bold rounded-lg transition ${
                       tripType === 'personal' ? 'bg-white text-emerald-600 shadow-xs' : 'text-gray-500 hover:text-gray-800'
                     }`}

@@ -43,6 +43,12 @@ describe('asking the server for a suggestion', () => {
     assert.deepEqual(sent.recentTrips.map((t: any) => t.clientName), Array.from({ length: 10 }, (_, i) => `Client ${i}`));
   });
 
+  test('the reasons of the earlier trips go along, but not the note of the Android app', async () => {
+    const recorded = { ...trip(1), notes: 'Recorded hands-free via car Bluetooth (Mazda Connect)' };
+    await predictTripTag({ endAddress: '5 New St' }, [trip(0), recorded]);
+    assert.deepEqual(sent.recentTrips.map((t: any) => t.notes), ['Visit 0', undefined]);
+  });
+
   test('the server learns the weekday and time as the driver saw them', async () => {
     await predictTripTag({ endAddress: '5 New St', startTime: '2026-10-11T22:00:00.000Z' });
     assert.match(sent.localTime, /^Monday\b.*09:00 AM$/);
@@ -88,6 +94,14 @@ describe('the app finds a suggestion by itself', () => {
     assert.equal(await typeOf({ endAddress: '8 Station St, Penrith NSW' }, [earlier('8 Station Street, Penrith New South Wales')]), 'personal');
     for (const other of ['88 Station St, Penrith NSW', '8 Station St, Mortdale NSW']) {
       assert.equal(await typeOf({ endAddress: '8 Station St, Penrith NSW' }, [earlier(other)]), 'work', other);
+    }
+  });
+
+  test('the reason of an earlier trip is suggested again, but not the note of the Android app', async () => {
+    const reasonAfter = async (notes?: string) => (await predictTripTag({ endAddress: '1 End St', startTime: MONDAY_MORNING }, [{ ...trip(1), notes }])).predictedReason;
+    assert.equal(await reasonAfter('Quote for the roof'), 'Quote for the roof');
+    for (const note of ['Recorded hands-free via car Bluetooth (Mazda Connect)', 'Recorded in background via car Bluetooth', undefined]) {
+      assert.equal(await reasonAfter(note), 'Trip to recurring destination');
     }
   });
 });

@@ -85,7 +85,7 @@ test('a link starts a trip for its device, or for the first car when it names no
   const app = await open({ storage: bluetooth(), search: '?action=start_trip&device=WH-1000XM5' });
   await expect(page.getByText('"WH-1000XM5" belongs to no car, so no trip was started.')).toBeVisible();
   expect(await app.stored('easylog_active_trip')).toBeNull();
-  for (const [search, vehicle] of [['&device=Mazda%20Connect', 'NEW777'], ['&mac=28:56:C1:0A:9B:77', 'NEW777'], ['&vehicle=new777', 'NEW777'], ['', 'ABC123']]) {
+  for (const [search, vehicle] of [['&device=Mazda%20Connect', 'NEW777'], ['&mac=28:56:C1:0A:9B:77', 'NEW777'], ['&vehicle=new777', 'NEW777'], ['', 'ABC123'], ['&vehicle=OLD111&device=Mazda%20Connect', 'NEW777']]) {
     await page.goto(`/?action=start_trip${search}`);
     await expect.poll(async () => (await app.stored('easylog_active_trip'))?.registrationNumber, search).toBe(vehicle);
     await page.evaluate(() => localStorage.removeItem('easylog_active_trip'));

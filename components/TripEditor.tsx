@@ -26,7 +26,7 @@ import { predictTripTag, fillEmptyFields, TripPrediction } from '../services/pre
 import { getEnabledTripReasons } from '../services/tripReasonsService';
 import { reverseGeocode, isPlaceholderAddress } from '../services/gpsService';
 import { getStoredHomeWorkConfig } from '../services/locationConfigService';
-import { locationOf, TripEnd, withAddress } from '../services/tripLocations';
+import { locationOf, TripEnd, withAddress, withoutPlace } from '../services/tripLocations';
 import { parseOdometer } from '../services/odometerReading';
 import { isPhotoReference, readPhoto } from '../services/photoStore';
 import { roundDistance } from '../services/units';
@@ -266,8 +266,12 @@ export const TripEditor: React.FC<TripEditorProps> = ({
     return (text ? new Date(text) : new Date()).toISOString();
   };
 
+  /** True when the driver has emptied the address of a place. Then the place goes, because its coordinates would bring the address back. */
+  const isEmptied = (end: TripEnd, address: string): boolean => !address.trim() && !!initialTrip && !!locationOf(initialTrip, end)?.address;
+
   /** Takes over the address and the coordinates that the form shows, if they are not the saved ones. */
   const withEditedPlace = (trip: Trip, end: TripEnd, address: string, coords: { latitude: number; longitude: number } | null): Trip => {
+    if (isEmptied(end, address)) return withoutPlace(trip, end);
     const saved = initialTrip && locationOf(initialTrip, end);
     const isSame = address === (saved?.address || '') && (!coords || (coords.latitude === saved?.latitude && coords.longitude === saved.longitude));
     return isSame || !address.trim() ? trip : withAddress(trip, end, address.trim(), coords);
@@ -726,6 +730,10 @@ export const TripEditor: React.FC<TripEditorProps> = ({
                 )}
               </div>
 
+              {isEmptied('start', startAddress) && startCoords && (
+                <p className="text-[11px] text-amber-700">Saving also removes the GPS coordinates of this place.</p>
+              )}
+
               {/* Quick Presets */}
               <div className="flex items-center space-x-1.5 pt-0.5">
                 <span className="text-[10px] text-gray-400">Quick:</span>
@@ -809,6 +817,10 @@ export const TripEditor: React.FC<TripEditorProps> = ({
                   </button>
                 )}
               </div>
+
+              {isEmptied('end', endAddress) && endCoords && (
+                <p className="text-[11px] text-amber-700">Saving also removes the GPS coordinates of this place.</p>
+              )}
 
               {/* Quick Presets */}
               <div className="flex items-center space-x-1.5 pt-0.5">
