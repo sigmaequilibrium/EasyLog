@@ -12,6 +12,9 @@ android_native/.gradle/
 # Test output
 test-results/
 playwright-report/
+tests/android/build/
+tests/android/.gradle/
+tests/android/.kotlin/
 
 # Local env and secrets
 .env

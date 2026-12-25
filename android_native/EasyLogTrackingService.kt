@@ -9,12 +9,15 @@ import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import org.json.JSONArray
@@ -28,7 +31,8 @@ import java.util.*
  * Runs as an Android Foreground Service with location access while driving.
  * Keeps GPS tracking alive in the background while the phone is locked or in pocket.
  * Stores trips persistently in SharedPreferences so trips are NEVER lost, even without
- * physical unlock of the device (hands-off, in-pocket UX).
+ * physical unlock of the device (hands-off, in-pocket UX). The running drive is stored as well:
+ * if Android stops the app on the way, the service goes on with it, or logs it as far as it came.
  *
  * Includes built-in 35s engine-crank / starter voltage drop protection:
  * When starting the car, temporary Bluetooth drops during engine cranking are ignored
@@ -55,24 +59,164 @@ class EasyLogTrackingService : Service(), LocationListener {
         // Engine start & ignition crank protection: 35 seconds grace period
         const val DEFAULT_CRANK_GRACE_PERIOD_MS = 35_000L
 
-        var currentDistanceKm: Double = 0.0
-        var isTrackingActive: Boolean = false
-        var isDisconnectGraceActive: Boolean = false
-        var currentConnectedDeviceName: String = ""
-        var currentConnectedDeviceMac: String = ""
+        // Limits for the positions that count: a rough or old one can be far away from the car
+        private const val MAX_ACCURACY_M = 18.0f
+        private const val MAX_START_AGE_NS = 30_000_000_000L
+
+        // Android starts a service that it has stopped again soon, or not at all
+        private const val MAX_INTERRUPTION_MS = 30 * 60_000L
+
+        // The web app reads these on another thread
+        @Volatile var currentDistanceKm: Double = 0.0
+        @Volatile var isTrackingActive: Boolean = false
+        @Volatile var isDisconnectGraceActive: Boolean = false
+        @Volatile var currentConnectedDeviceName: String = ""
+        @Volatile var currentConnectedDeviceMac: String = ""
+
+        private fun prefsOf(context: Context) = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+        private fun bootCount(context: Context) = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
+
+        /** The drive that is running, or the one that was running when Android stopped the app. */
+        fun activeDrive(context: Context): JSONObject? = prefsOf(context).getString(KEY_ACTIVE_TRIP, null)?.let { JSONObject(it) }
+
+        /** The trips that wait for the web app. An interrupted drive is one of them as soon as nothing will go on with it. */
+        fun completedTrips(context: Context): String {
+            val drive = activeDrive(context)
+            if (drive != null) {
+                val isPhoneRestarted = drive.getInt("bootCount") != bootCount(context)
+                val isGivenUp = System.currentTimeMillis() - drive.getLong("savedMs") > MAX_INTERRUPTION_MS
+                if (drive.getBoolean("isCarGone") || isPhoneRestarted || isGivenUp) finishInterruptedDrive(context)
+            }
+            return prefsOf(context).getString(KEY_COMPLETED_TRIPS, "[]") ?: "[]"
+        }
+
+        /** Logs the drive that was running when Android stopped the app. Does nothing while the service is recording. */
+        @Synchronized
+        fun finishInterruptedDrive(context: Context) {
+            if (isTrackingActive) return
+            val drive = activeDrive(context) ?: return
+            completeDrive(context, drive, drive.getLong("savedMs") - drive.getLong("startMs"))
+        }
+
+        /** Moves the active drive to the completed trips. One step does both, so that a drive is never lost or logged twice. */
+        @Synchronized
+        private fun completeDrive(context: Context, drive: JSONObject, durationMs: Long) {
+            val prefs = prefsOf(context)
+            val edit = prefs.edit().remove(KEY_ACTIVE_TRIP)
+            val distanceKm = drive.getDouble("exactKm")
+
+            // Discard 0-distance false starts (e.g. key turned on then off within seconds without driving)
+            if (distanceKm < 0.1 && durationMs < 60_000L) {
+                edit.commit()
+                Log.i(TAG, "🛑 Zero-distance ignition false start (<0.1 km, <60s) discarded without saving empty trip.")
+                return
+            }
+            val trips = JSONArray(prefs.getString(KEY_COMPLETED_TRIPS, "[]")).put(drive)
+            edit.putString(KEY_COMPLETED_TRIPS, trips.toString()).commit()
+            Log.i(TAG, "🛑 Drive tracking stopped. Logged: $distanceKm km.")
+            postTripFinishedNotification(context, distanceKm)
+        }
+
+        /** Changes the trips that still wait for the web app, or removes one with null. */
+        @Synchronized
+        private fun changeCompletedTrips(context: Context, change: (JSONObject) -> JSONObject?) {
+            val prefs = prefsOf(context)
+            val trips = JSONArray(prefs.getString(KEY_COMPLETED_TRIPS, "[]"))
+            val changed = (0 until trips.length()).mapNotNull { change(trips.getJSONObject(it)) }
+            prefs.edit().putString(KEY_COMPLETED_TRIPS, JSONArray(changed).toString()).commit()
+        }
+
+        /** Removes the trips that the web app has saved. One that was completed after it asked for them stays. */
+        fun removeCompletedTrips(context: Context, savedTrips: String) {
+            val saved = JSONArray(savedTrips)
+            val ids = (0 until saved.length()).map { saved.getJSONObject(it).getString("id") }
+            changeCompletedTrips(context) { trip -> trip.takeUnless { it.getString("id") in ids } }
+        }
+
+        private fun createNotificationChannel(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Vehicle Drive Tracking",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Shows active GPS recording status while connected to your vehicle Bluetooth."
+                    setShowBadge(false)
+                }
+                val nm = context.getSystemService(NotificationManager::class.java)
+                nm?.createNotificationChannel(channel)
+            }
+        }
+
+        private fun postTripFinishedNotification(context: Context, distanceKm: Double) {
+            val distFormatted = String.format(Locale.US, "%.1f", distanceKm)
+            val launchIntent = Intent(context, MainActivity::class.java).apply {
+                // An app that is open already goes on, and does not start anew
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("action", "verify_trips")
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                1,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            createNotificationChannel(context)
+            val finishedNotification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setContentTitle("🚗 Trip Finished: ${distFormatted} km Logged")
+                .setContentText("Tap to verify trip purpose (Work vs Personal) for ATO compliance.")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .build()
+
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.notify(NOTIFICATION_ID + 1, finishedNotification)
+        }
+
+        /** Tells the driver why a drive is not recorded. A tap opens the page of the app in the phone's settings. */
+        fun postLocationNeededNotification(context: Context) {
+            val settingsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                2,
+                settingsIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val text = "Tap here, then Permissions, then Location. Choose \"Allow all the time\" and precise location."
+
+            createNotificationChannel(context)
+            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setContentTitle("EasyLog cannot record while it is closed")
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .build()
+
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.notify(NOTIFICATION_ID + 2, notification)
+        }
     }
 
     private var locationManager: LocationManager? = null
     private var powerManager: PowerManager? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
+    private var latestStartId = 0
     private var isTracking = false
+    private var driveId: String = ""
     private var totalDistanceKm = 0.0
     private var lastLocation: Location? = null
+    private var isAfterInterruption = false
     private var startLocation: Location? = null
     private var startTimestamp: Long = 0
     private var startAddress: String = ""
-    private var endAddress: String = ""
     private var vehicleRego: String = "MY-CAR"
     private var deviceName: String = "Car Bluetooth"
     private var deviceMac: String = ""
@@ -82,7 +226,7 @@ class EasyLogTrackingService : Service(), LocationListener {
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
+        createNotificationChannel(this)
         locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
 
@@ -99,7 +243,10 @@ class EasyLogTrackingService : Service(), LocationListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action ?: return START_NOT_STICKY
+        latestStartId = startId
+        // Android has stopped the app during a drive and starts the service again, without an intent
+        if (intent == null) return resumeInterruptedDrive()
+        val action = intent.action ?: return START_NOT_STICKY
 
         when (action) {
             ACTION_START_TRACKING -> {
@@ -107,33 +254,36 @@ class EasyLogTrackingService : Service(), LocationListener {
                 val dev = intent.getStringExtra(EXTRA_DEVICE_NAME) ?: "Car Bluetooth"
                 val mac = intent.getStringExtra(EXTRA_DEVICE_MAC) ?: ""
 
-                // 1. If currently in engine-crank disconnect grace period, cancel the pending stop!
-                // Bluetooth was lost and re-established as the car started.
-                if (isTracking && isDisconnectGraceActive && pendingDisconnectRunnable != null) {
-                    disconnectHandler.removeCallbacks(pendingDisconnectRunnable!!)
-                    pendingDisconnectRunnable = null
-                    isDisconnectGraceActive = false
-                    currentConnectedDeviceName = dev
-                    currentConnectedDeviceMac = mac
-                    Log.i(TAG, "🚗 Car Bluetooth re-established during engine start/crank grace period! Resuming drive seamlessly without error.")
-
-                    updateTrackingNotification()
-
-                    MainActivity.instance?.runOnUiThread {
-                        MainActivity.instance?.notifyJsBluetoothConnected(dev, mac)
-                    }
-                    return START_STICKY
-                }
-
-                if (isTracking) {
+                if (isTracking && !isDisconnectGraceActive) {
                     Log.i(TAG, "Drive already actively tracking for $vehicleRego ($currentConnectedDeviceName). Ignoring duplicate signal without error.")
                     return START_STICKY
                 }
 
-                vehicleRego = reg
-                deviceName = dev
-                deviceMac = mac
-                startForegroundTracking(deviceName, deviceMac)
+                // 1. If currently in engine-crank disconnect grace period, cancel the pending stop!
+                // Bluetooth was lost and re-established as the car started.
+                cancelPendingStop()
+                val isSameCar = isTracking && (reg == vehicleRego || mac.equals(currentConnectedDeviceMac, ignoreCase = true))
+                if (isSameCar) {
+                    currentConnectedDeviceName = dev
+                    currentConnectedDeviceMac = mac
+                    Log.i(TAG, "🚗 Car Bluetooth re-established during engine start/crank grace period! Resuming drive seamlessly without error.")
+
+                    saveActiveDrive()
+                    updateTrackingNotification()
+                } else {
+                    // 2. The driver has changed to another car, or Android had stopped the app during the last drive.
+                    if (isTracking) finishDrive() else finishInterruptedDrive(this)
+                    vehicleRego = reg
+                    deviceName = dev
+                    deviceMac = mac
+                }
+                val isRecording = isSameCar || startForegroundTracking()
+
+                // The web app reads the distance as soon as it hears of the car, so it hears of it last
+                MainActivity.instance?.runOnUiThread {
+                    MainActivity.instance?.notifyJsBluetoothConnected(dev, mac, reg)
+                }
+                if (!isRecording) return START_NOT_STICKY
             }
             ACTION_STOP_TRACKING -> {
                 handleStopTracking(isForced = false)
@@ -146,6 +296,26 @@ class EasyLogTrackingService : Service(), LocationListener {
         return START_STICKY
     }
 
+    /** Goes on with the drive from the saved state, unless the car was switched off in the meantime. */
+    private fun resumeInterruptedDrive(): Int {
+        val drive = activeDrive(this)
+        if (drive == null || drive.getBoolean("isCarGone")) {
+            finishInterruptedDrive(this)
+            stopSelf(latestStartId)
+            return START_NOT_STICKY
+        }
+        vehicleRego = drive.getString("vehicleReg")
+        deviceName = drive.getString("deviceName")
+        deviceMac = drive.getString("macAddress")
+        return if (startForegroundTracking(drive)) START_STICKY else START_NOT_STICKY
+    }
+
+    private fun cancelPendingStop() {
+        pendingDisconnectRunnable?.let { disconnectHandler.removeCallbacks(it) }
+        pendingDisconnectRunnable = null
+        isDisconnectGraceActive = false
+    }
+
     private fun handleStopTracking(isForced: Boolean = false) {
         if (!isTracking) return
 
@@ -156,6 +326,7 @@ class EasyLogTrackingService : Service(), LocationListener {
             }
 
             isDisconnectGraceActive = true
+            saveActiveDrive()
             Log.i(TAG, "🛑 Bluetooth link dropped. Holding active drive for ${DEFAULT_CRANK_GRACE_PERIOD_MS / 1000}s engine start/crank grace period...")
 
             // Keep notification showing tracking during engine start
@@ -174,25 +345,37 @@ class EasyLogTrackingService : Service(), LocationListener {
         }
 
         // Forced stop
-        pendingDisconnectRunnable?.let { disconnectHandler.removeCallbacks(it) }
-        pendingDisconnectRunnable = null
-        isDisconnectGraceActive = false
+        cancelPendingStop()
         stopForegroundTracking()
     }
 
-    private fun startForegroundTracking(device: String, mac: String) {
-        if (isTracking) return
+    /** Starts a new drive, or goes on with an interrupted one. Returns false when Android does not allow it. */
+    private fun startForegroundTracking(interrupted: JSONObject? = null): Boolean {
+        totalDistanceKm = interrupted?.getDouble("exactKm") ?: 0.0
+
+        // Show ongoing notification immediately
+        val notification = buildTrackingNotification("Connected to $deviceName ($vehicleRego) • Tracking Drive")
+        try {
+            startForeground(NOTIFICATION_ID, notification)
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Android does not let the service record this drive", e)
+            finishInterruptedDrive(this)
+            stopSelf(latestStartId)
+            return false
+        }
+
+        driveId = interrupted?.getString("id") ?: UUID.randomUUID().toString()
+        startTimestamp = interrupted?.getLong("startMs") ?: System.currentTimeMillis()
+        startAddress = interrupted?.getString("startAddress") ?: ""
+        startLocation = interrupted?.let { savedLocation(it, "startLat", "startLon") }
+        lastLocation = interrupted?.let { savedLocation(it, "endLat", "endLon") }
+        isAfterInterruption = interrupted != null
+
+        currentConnectedDeviceName = deviceName
+        currentConnectedDeviceMac = deviceMac
+        currentDistanceKm = Math.round(totalDistanceKm * 100.0) / 100.0
         isTracking = true
-        isTrackingActive = true
-        currentConnectedDeviceName = device
-        currentConnectedDeviceMac = mac
-        totalDistanceKm = 0.0
-        currentDistanceKm = 0.0
-        lastLocation = null
-        startLocation = null
-        startTimestamp = System.currentTimeMillis()
-        startAddress = ""
-        endAddress = ""
+        isTrackingActive = true // after the distance, so that the web app never takes the one of the last drive
 
         // Acquire WakeLock to prevent CPU sleep in pocket
         try {
@@ -201,33 +384,41 @@ class EasyLogTrackingService : Service(), LocationListener {
             Log.w(TAG, "WakeLock acquire error", e)
         }
 
-        // Show ongoing notification immediately
-        val notification = buildTrackingNotification("Connected to $device ($vehicleRego) • Tracking Drive")
-        startForeground(NOTIFICATION_ID, notification)
-
-        // Try to get immediate last known location from GPS or Network provider
+        // Try to get immediate last known location from GPS or Network provider.
+        // An old or rough one would count as driven distance, so the first exact position is the start then.
         try {
-            val lastGps = locationManager?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-            val lastNet = locationManager?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-            val bestInitial = when {
-                lastGps != null && lastNet != null -> if (lastGps.time >= lastNet.time) lastGps else lastNet
-                lastGps != null -> lastGps
-                else -> lastNet
-            }
+            val bestInitial = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                .mapNotNull { locationManager?.getLastKnownLocation(it) }
+                .filter { isExact(it) && SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < MAX_START_AGE_NS }
+                .maxByOrNull { it.elapsedRealtimeNanos }
 
-            if (bestInitial != null) {
+            if (bestInitial != null && startLocation == null) {
                 lastLocation = bestInitial
-                startLocation = bestInitial
-                resolveAddressAsync(bestInitial.latitude, bestInitial.longitude) { addr ->
-                    startAddress = addr
-                }
+                startAt(bestInitial)
             }
         } catch (e: SecurityException) {
             Log.w(TAG, "SecurityException on last known location", e)
         }
 
+        saveActiveDrive()
         startLocationUpdates()
-        Log.i(TAG, "🚗 Foreground GPS tracking initiated for $vehicleRego ($device).")
+        Log.i(TAG, "🚗 Foreground GPS tracking initiated for $vehicleRego ($deviceName).")
+        return true
+    }
+
+    private fun isExact(location: Location) = location.hasAccuracy() && location.accuracy <= MAX_ACCURACY_M
+
+    private fun startAt(location: Location) {
+        startLocation = location
+        val id = driveId
+        resolveAddressAsync(location.latitude, location.longitude) { addr ->
+            disconnectHandler.post {
+                if (isTracking && driveId == id) {
+                    startAddress = addr
+                    saveActiveDrive()
+                }
+            }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -265,18 +456,15 @@ class EasyLogTrackingService : Service(), LocationListener {
     }
 
     override fun onLocationChanged(location: Location) {
+        if (!isTracking) return
+
         // 1. Accuracy Filter: Discard poor accuracy fixes (>18 meters) to eliminate satellite multi-path drift
-        if (!location.hasAccuracy() || location.accuracy > 18.0f) {
+        if (!isExact(location)) {
             Log.d(TAG, "Skipping inaccurate GPS fix (accuracy: ${location.accuracy}m)")
             return
         }
 
-        if (startLocation == null) {
-            startLocation = location
-            resolveAddressAsync(location.latitude, location.longitude) { addr ->
-                startAddress = addr
-            }
-        }
+        if (startLocation == null) startAt(location)
 
         if (lastLocation != null) {
             val deltaMeters = lastLocation!!.distanceTo(location)
@@ -286,7 +474,9 @@ class EasyLogTrackingService : Service(), LocationListener {
             // When waiting at traffic lights, idling, or in parking lots, GPS coordinates continuously jitter.
             // Check both hardware GPS speed and calculated implied speed.
             val currentSpeedMps = if (location.hasSpeed()) location.speed else if (timeDiffSec > 0) (deltaMeters / timeDiffSec).toFloat() else 0.0f
-            val isStationary = currentSpeedMps < 0.95f // < 3.4 km/h
+            // The first position after an interruption also tells how far the car has come meanwhile, even if it stands still now.
+            val isStationary = currentSpeedMps < 0.95f && !isAfterInterruption // < 3.4 km/h
+            isAfterInterruption = false
 
             // 3. Teleportation / Satellite Jump Filter:
             // Discard impossible speeds (> 160 km/h) caused by cell tower hops or satellite re-acquisition
@@ -310,17 +500,20 @@ class EasyLogTrackingService : Service(), LocationListener {
                 // Apply subtle road-curvature compensation (0.985) to eliminate high-frequency micro-jitter
                 val smoothedDistanceMeters = deltaMeters * 0.985
                 totalDistanceKm += (smoothedDistanceMeters / 1000.0)
+                lastLocation = location
+                // Saved first: the web app takes a lower distance than before for the one of another drive
+                saveActiveDrive()
                 currentDistanceKm = Math.round(totalDistanceKm * 100.0) / 100.0
                 updateTrackingNotification()
-                lastLocation = location
             }
         } else {
             lastLocation = location
         }
     }
 
-    private fun stopForegroundTracking() {
-        if (!isTracking) return
+    /** Ends the drive and logs it. The service can record another one after that. */
+    private fun finishDrive() {
+        completeDrive(this, driveJson(), System.currentTimeMillis() - startTimestamp)
         isTracking = false
         isTrackingActive = false
         isDisconnectGraceActive = false
@@ -333,21 +526,12 @@ class EasyLogTrackingService : Service(), LocationListener {
             Log.w(TAG, "Error removing location updates", e)
         }
 
-        val endTimestamp = System.currentTimeMillis()
-        val finalLat = lastLocation?.latitude ?: startLocation?.latitude ?: 0.0
-        val finalLon = lastLocation?.longitude ?: startLocation?.longitude ?: 0.0
-
-        // Discard 0-distance false starts (e.g. key turned on then off within seconds without driving)
-        if (totalDistanceKm < 0.1 && (endTimestamp - startTimestamp) < 60_000L) {
-            Log.i(TAG, "🛑 Zero-distance ignition false start (<0.1 km, <60s) discarded without saving empty trip.")
-        } else {
-            // Resolve end street address and persist completed trip
-            resolveAddressAsync(finalLat, finalLon) { resolvedEndAddr ->
-                endAddress = resolvedEndAddr
-                saveCompletedTripToPrefs(startTimestamp, endTimestamp, totalDistanceKm, startAddress, endAddress)
+        // The end address takes a few seconds, so it is added to the logged trip later
+        val id = driveId
+        lastLocation?.let { end ->
+            resolveAddressAsync(end.latitude, end.longitude) { addr ->
+                changeCompletedTrips(this) { trip -> if (trip.getString("id") == id) trip.put("endAddress", addr) else trip }
             }
-            postTripFinishedNotification()
-            Log.i(TAG, "🛑 Drive tracking stopped. Logged: $totalDistanceKm km.")
         }
 
         // Release WakeLock
@@ -359,13 +543,17 @@ class EasyLogTrackingService : Service(), LocationListener {
             Log.w(TAG, "WakeLock release error", e)
         }
 
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
-
         // Inform MainActivity that trip has ended (after grace period concluded)
         MainActivity.instance?.runOnUiThread {
             MainActivity.instance?.notifyJsBluetoothDisconnected()
         }
+    }
+
+    private fun stopForegroundTracking() {
+        if (!isTracking) return
+        finishDrive()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(latestStartId) // it stays if a car has just connected
     }
 
     override fun onDestroy() {
@@ -375,46 +563,50 @@ class EasyLogTrackingService : Service(), LocationListener {
         super.onDestroy()
     }
 
-    private fun saveCompletedTripToPrefs(
-        startMs: Long,
-        endMs: Long,
-        distKm: Double,
-        sAddr: String,
-        eAddr: String
-    ) {
-        try {
-            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val existingJson = prefs.getString(KEY_COMPLETED_TRIPS, "[]") ?: "[]"
-            val array = JSONArray(existingJson)
-
-            val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
-            }
-
-            val tripObj = JSONObject().apply {
-                put("id", UUID.randomUUID().toString())
-                put("vehicleReg", vehicleRego)
-                put("deviceName", deviceName)
-                put("macAddress", deviceMac)
-                put("distanceKm", Math.round(distKm * 10.0) / 10.0)
-                put("startTime", isoFormat.format(Date(startMs)))
-                put("endTime", isoFormat.format(Date(endMs)))
-                put("startLat", startLocation?.latitude ?: 0.0)
-                put("startLon", startLocation?.longitude ?: 0.0)
-                put("startAddress", if (sAddr.isNotEmpty()) sAddr else "Start Location")
-                put("endLat", lastLocation?.latitude ?: 0.0)
-                put("endLon", lastLocation?.longitude ?: 0.0)
-                put("endAddress", if (eAddr.isNotEmpty()) eAddr else "End Location")
-                put("tripType", "work")
-                put("notes", "Recorded hands-free via car Bluetooth ($deviceName)")
-            }
-
-            array.put(tripObj)
-            prefs.edit().putString(KEY_COMPLETED_TRIPS, array.toString()).apply()
-            Log.i(TAG, "Persisted completed trip to native SharedPreferences: $distKm km")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to save completed trip to SharedPreferences", e)
+    /** The drive as the web app gets it if it ends now, and below that what the service needs to go on with it. */
+    private fun driveJson(): JSONObject {
+        val now = System.currentTimeMillis()
+        val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
         }
+
+        return JSONObject().apply {
+            put("id", driveId)
+            put("vehicleReg", vehicleRego)
+            put("deviceName", deviceName)
+            put("macAddress", deviceMac)
+            put("distanceKm", Math.round(totalDistanceKm * 10.0) / 10.0)
+            put("startTime", isoFormat.format(Date(startTimestamp)))
+            put("endTime", isoFormat.format(Date(now)))
+            put("startLat", startLocation?.latitude ?: 0.0)
+            put("startLon", startLocation?.longitude ?: 0.0)
+            put("startAddress", if (startAddress.isNotEmpty()) startAddress else "Start Location")
+            put("endLat", lastLocation?.latitude ?: 0.0)
+            put("endLon", lastLocation?.longitude ?: 0.0)
+            put("endAddress", "End Location")
+            put("tripType", "work")
+            put("notes", "Recorded hands-free via car Bluetooth ($deviceName)")
+
+            put("exactKm", totalDistanceKm)
+            put("startMs", startTimestamp)
+            put("savedMs", now)
+            put("lastFixMs", lastLocation?.time ?: 0L)
+            put("isCarGone", isDisconnectGraceActive)
+            put("bootCount", bootCount(this@EasyLogTrackingService))
+        }
+    }
+
+    private fun saveActiveDrive() {
+        prefsOf(this).edit().putString(KEY_ACTIVE_TRIP, driveJson().toString()).commit()
+    }
+
+    private fun savedLocation(drive: JSONObject, latKey: String, lonKey: String): Location? {
+        val location = Location("saved").apply {
+            latitude = drive.getDouble(latKey)
+            longitude = drive.getDouble(lonKey)
+            time = drive.getLong("lastFixMs")
+        }
+        return location.takeUnless { it.latitude == 0.0 && it.longitude == 0.0 }
     }
 
     /**
@@ -472,21 +664,6 @@ class EasyLogTrackingService : Service(), LocationListener {
         }.start()
     }
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Vehicle Drive Tracking",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Shows active GPS recording status while connected to your vehicle Bluetooth."
-                setShowBadge(false)
-            }
-            val nm = getSystemService(NotificationManager::class.java)
-            nm?.createNotificationChannel(channel)
-        }
-    }
-
     private fun buildTrackingNotification(subtitle: String): Notification {
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -516,32 +693,6 @@ class EasyLogTrackingService : Service(), LocationListener {
         val distFormatted = String.format(Locale.US, "%.1f", totalDistanceKm)
         val notification = buildTrackingNotification("Vehicle: $vehicleRego • ${distFormatted} km tracked")
         nm?.notify(NOTIFICATION_ID, notification)
-    }
-
-    private fun postTripFinishedNotification() {
-        val distFormatted = String.format(Locale.US, "%.1f", totalDistanceKm)
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra("action", "verify_trips")
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            1,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val finishedNotification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("🚗 Trip Finished: ${distFormatted} km Logged")
-            .setContentText("Tap to verify trip purpose (Work vs Personal) for ATO compliance.")
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .build()
-
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        nm?.notify(NOTIFICATION_ID + 1, finishedNotification)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

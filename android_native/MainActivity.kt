@@ -2,18 +2,24 @@ package com.easylog.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.app.KeyguardManager
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Address
 import android.location.Geocoder
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
 import android.util.Log
 import android.webkit.*
 import android.widget.Toast
@@ -22,19 +28,23 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "EasyLog_MainActivity"
+
+        // The address of your EasyLog server. README.md says what it needs.
+        private const val SERVER_URL = "https://easylog.app/"
+
         var instance: MainActivity? = null
     }
 
     private lateinit var webView: WebView
     private var isPageLoaded = false
-    private var pendingLaunchDevice: String? = null
-    private var pendingLaunchAddress: String? = null
+    private val pendingScripts = mutableListOf<String>()
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -49,12 +59,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "EasyLog permissions active for Camera, Bluetooth, and GPS", Toast.LENGTH_SHORT).show()
         }
 
-        // On Android 10+ (API 29+), request background location if fine location was granted
-        if (fineLocationGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-            }
-        }
+        requestBackgroundLocation()
     }
 
     private val backgroundLocationLauncher = registerForActivityResult(
@@ -124,6 +129,8 @@ class MainActivity : AppCompatActivity() {
                     val intent = fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
                         type = "image/*"
                     }
+                    // A page that asks for files by their ending, such as a backup, gives a type that no app on the phone knows
+                    if (intent.type?.startsWith(".") == true) intent.type = "*/*"
                     try {
                         fileChooserLauncher.launch(intent)
                     } catch (e: Exception) {
@@ -140,12 +147,9 @@ class MainActivity : AppCompatActivity() {
                     isPageLoaded = true
                     injectNativeBridge()
 
-                    // If a Bluetooth connection launched the activity, dispatch it now
-                    if (pendingLaunchDevice != null) {
-                        notifyJsBluetoothConnected(pendingLaunchDevice!!, pendingLaunchAddress ?: "")
-                        pendingLaunchDevice = null
-                        pendingLaunchAddress = null
-                    }
+                    // If a Bluetooth connection or a notification launched the activity, dispatch it now
+                    pendingScripts.forEach { runInWebApp(it) }
+                    pendingScripts.clear()
                 }
             }
 
@@ -156,10 +160,11 @@ class MainActivity : AppCompatActivity() {
         setContentView(webView)
         requestRequiredPermissions()
 
-        handleIntent(intent)
+        // When Android opens the app again later, it passes on the intent of the last time. That one is done.
+        val isOpenedAgain = savedInstanceState != null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (!isOpenedAgain) handleIntent(intent)
 
-        // Point to the deployed web app or local assets
-        webView.loadUrl("https://easylog.app/")
+        webView.loadUrl(SERVER_URL)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -174,14 +179,12 @@ class MainActivity : AppCompatActivity() {
         val action = intent.getStringExtra("action") ?: intent.action
         val device = intent.getStringExtra("device")
         val macAddress = intent.getStringExtra("macAddress") ?: ""
+        val vehicle = intent.getStringExtra("vehicle") ?: ""
 
         if (action == "bluetooth_start" && !device.isNullOrEmpty()) {
-            if (isPageLoaded) {
-                notifyJsBluetoothConnected(device, macAddress)
-            } else {
-                pendingLaunchDevice = device
-                pendingLaunchAddress = macAddress
-            }
+            notifyJsBluetoothConnected(device, macAddress, vehicle)
+        } else if (action == "verify_trips") {
+            runInWebApp("window.dispatchEvent(new CustomEvent('open-verification-queue'));")
         }
     }
 
@@ -228,41 +231,59 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Saving a file in the Downloads folder needs this up to Android 9
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
+        }
+
         if (needed.isNotEmpty()) {
             permissionLauncher.launch(needed.toTypedArray())
+        } else if (CarBluetoothReceiver.configuredCars(this).isNotEmpty()) {
+            requestBackgroundLocation()
         }
     }
 
-    fun notifyJsBluetoothConnected(deviceName: String, deviceAddress: String = "") {
-        val safeName = deviceName.replace("'", "\\'")
-        val safeAddress = deviceAddress.replace("'", "\\'")
+    /**
+     * Asks for "Allow all the time". From Android 11 on, a drive that starts while the app is closed cannot be recorded without it.
+     * Android only accepts this question after the one for the location while the app is open.
+     */
+    private fun requestBackgroundLocation() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        fun isGranted(permission: String) = ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+        if (isGranted(Manifest.permission.ACCESS_FINE_LOCATION) && !isGranted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)) {
+            backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        }
+    }
+
+    /** Runs a script in the web app. It waits until the page has loaded and the web app listens, which is a moment later. */
+    private fun runInWebApp(script: String) {
+        if (!isPageLoaded) {
+            pendingScripts.add(script)
+            return
+        }
         webView.evaluateJavascript(
             """
-            (function() {
-                if (window.EasyLogNative && typeof window.EasyLogNative.onBluetoothConnected === 'function') {
-                    window.EasyLogNative.onBluetoothConnected('$safeName', null, '$safeAddress');
-                } else {
-                    window.dispatchEvent(new CustomEvent('android_bluetooth_connected', { detail: { device: '$safeName', macAddress: '$safeAddress' } }));
-                }
+            (function run() {
+                if (!window.EasyLogNative) return setTimeout(run, 200);
+                $script
             })();
             """.trimIndent(),
             null
         )
     }
 
+    fun notifyJsBluetoothConnected(deviceName: String, deviceAddress: String = "", vehicleRego: String = "") {
+        // The name comes from the other device. As a quoted string it cannot break the script or add to it.
+        val name = JSONObject.quote(deviceName)
+        val address = JSONObject.quote(deviceAddress)
+        val vehicle = JSONObject.quote(vehicleRego)
+        runInWebApp("window.EasyLogNative.onBluetoothConnected($name, $vehicle, $address);")
+    }
+
     fun notifyJsBluetoothDisconnected() {
-        webView.evaluateJavascript(
-            """
-            (function() {
-                if (window.EasyLogNative && typeof window.EasyLogNative.onBluetoothDisconnected === 'function') {
-                    window.EasyLogNative.onBluetoothDisconnected();
-                } else {
-                    window.dispatchEvent(new CustomEvent('android_bluetooth_disconnected'));
-                }
-            })();
-            """.trimIndent(),
-            null
-        )
+        runInWebApp("window.EasyLogNative.onBluetoothDisconnected();")
     }
 
     private fun injectNativeBridge() {
@@ -284,9 +305,13 @@ class MainActivity : AppCompatActivity() {
      */
     class AndroidWebInterface(private val context: Context) {
 
+        // The trips that the web app has asked for and not cleared yet
+        private var givenTrips = "[]"
+
         @JavascriptInterface
         fun isNative(): Boolean = true
 
+        /** One car and the passenger mode. This is all that an older web app sends, so it replaces the list of syncCars. */
         @JavascriptInterface
         fun syncPreferences(carName: String, vehicleRego: String, passengerMode: Boolean) {
             val prefs = context.getSharedPreferences(CarBluetoothReceiver.PREFS_NAME, Context.MODE_PRIVATE)
@@ -294,7 +319,15 @@ class MainActivity : AppCompatActivity() {
                 .putString(CarBluetoothReceiver.KEY_PAIRED_CAR_NAME, carName)
                 .putString(CarBluetoothReceiver.KEY_VEHICLE_REGO, vehicleRego)
                 .putBoolean(CarBluetoothReceiver.KEY_PASSENGER_MODE, passengerMode)
+                .remove(CarBluetoothReceiver.KEY_CARS)
                 .apply()
+        }
+
+        /** All cars that have a Bluetooth device: [{"name", "macAddress", "vehicleReg"}]. Called after syncPreferences. */
+        @JavascriptInterface
+        fun syncCars(carsJson: String) {
+            val prefs = context.getSharedPreferences(CarBluetoothReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().putString(CarBluetoothReceiver.KEY_CARS, JSONArray(carsJson).toString()).apply()
         }
 
         @JavascriptInterface
@@ -366,14 +399,67 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun getCompletedNativeTrips(): String {
-            val prefs = context.getSharedPreferences(EasyLogTrackingService.PREFS_NAME, Context.MODE_PRIVATE)
-            return prefs.getString(EasyLogTrackingService.KEY_COMPLETED_TRIPS, "[]") ?: "[]"
+            givenTrips = EasyLogTrackingService.completedTrips(context)
+            return givenTrips
         }
 
         @JavascriptInterface
         fun clearCompletedNativeTrips() {
-            val prefs = context.getSharedPreferences(EasyLogTrackingService.PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().remove(EasyLogTrackingService.KEY_COMPLETED_TRIPS).apply()
+            EasyLogTrackingService.removeCompletedTrips(context, givenTrips)
+        }
+
+        /**
+         * Saves a file in the Downloads folder, because a WebView does not do that by itself. The file comes in pieces with
+         * the same id: a logbook with photos is too large for one text. Returns false when it could not be saved.
+         */
+        @JavascriptInterface
+        fun saveFile(id: String, name: String, base64: String, isLast: Boolean): Boolean {
+            // Nothing shows up in the Downloads folder before the file is complete
+            val file = File(context.cacheDir, "download-${File(id).name}")
+            return try {
+                file.appendBytes(Base64.decode(base64, Base64.DEFAULT))
+                if (isLast) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        saveInMediaStore(name, file)
+                    } else {
+                        saveInDownloadsFolder(File(name), file)
+                    }
+                    file.delete()
+                }
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not save $name", e)
+                file.delete()
+                false
+            }
+        }
+
+        @TargetApi(Build.VERSION_CODES.Q)
+        private fun saveInMediaStore(name: String, file: File) {
+            // A type that does not fit the name makes Android change the name
+            val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(File(name).extension) ?: "application/octet-stream"
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, type)
+            }
+            val saved = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
+            try {
+                context.contentResolver.openOutputStream(saved)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+            } catch (e: Exception) {
+                context.contentResolver.delete(saved, null, null)
+                throw e
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        private fun saveInDownloadsFolder(name: File, file: File) {
+            val folder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            folder.mkdirs()
+            // A file that has this name already stays
+            val names = generateSequence(1) { it + 1 }.map { "${name.nameWithoutExtension} ($it).${name.extension}" }
+            val saved = (sequenceOf(name.name) + names).map { File(folder, it) }.first { !it.exists() }
+            file.copyTo(saved)
+            MediaScannerConnection.scanFile(context, arrayOf(saved.path), null, null)
         }
 
         /**

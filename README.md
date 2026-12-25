@@ -41,9 +41,12 @@ bun run lint            # checks the types
 bun run test            # tests functions and the server
 bunx playwright install chromium    # once, the browser for the next command
 bun run test:browser    # builds the app and uses it like a driver
+gradle -p tests/android test    # tests the Kotlin files of the Android app
 ```
 
 The tests never contact an outside service. They use the ports 3310 and 3311. Set `TEST_PORT` to use another pair.
+
+The last command needs JDK 21 and Gradle 8.14, but no phone and no Android SDK. The first time, it downloads the code of Android 14.
 
 GitHub runs all of this for every pull request and every push to `main`: [ci.yml](.github/workflows/ci.yml).
 
@@ -56,7 +59,7 @@ GitHub runs all of this for every pull request and every push to `main`: [ci.yml
 | `services/logbook.ts` | The only code that changes the stored trips and snapshots |
 | `services/dataSharing.ts` | The list of what leaves the device |
 | `server.ts` | The web server, with address lookup and the Gemini requests |
-| `tests/unit/`, `tests/browser/` | The tests |
+| `tests/unit/`, `tests/browser/`, `tests/android/` | The tests |
 | `android_native/` | Kotlin sources for an Android app around EasyLog |
 
 How to build the Android app: [android_native/README.md](android_native/README.md).
