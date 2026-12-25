@@ -2,9 +2,11 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NO_FIXES, type Fix } from '../../services/driveDistance';
 import { finishTrip, fixFrom, goOn, isFalseStart, lastPlaceOf, nextPlace, placeFrom, recordAndroidDistance, recordFix, startByHand, stopNow, takeOverCarTrip, withCarGone } from '../../services/liveTrip';
+import { createLogbook, switchUnit } from '../../services/logbook';
 import type { DistanceUnit } from '../../services/units';
 import type { LocationPoint, Trip } from '../../types';
 import { drive, positionsOf, WAYS } from '../support/drive';
+import { memoryStorage } from '../support/local-storage';
 import { runningTrip } from '../support/trip';
 
 const way = WAYS['six traffic lights'];
@@ -53,6 +55,29 @@ describe('recording a trip', () => {
   test('reloading the page again and again loses nothing', () => {
     const trip = record(startingAt(placeFrom(fixes[0])), fixes, { reloads: [1, 2, 3, 50, 51, 120, 200, 400] });
     assertDistance(trip, KM);
+  });
+
+  test('two open windows count every position once', () => {
+    const blocks = WAYS['city blocks'];
+    for (const hasSpeed of [true, false]) {
+      const positions = positionsOf(blocks, { hasSpeed });
+      let trip = startingAt(placeFrom(positions[0]));
+      let [here, there] = [NO_FIXES, NO_FIXES];
+      positions.forEach((fix, i) => {
+        // This window sleeps for a while. The other one is opened before that, and closed soon after
+        if (i < 100 || i > 245) ({ trip, recent: here } = recordFix(trip, fix, here, 'km'));
+        if (i > 60 && i < 260) ({ trip, recent: there } = recordFix(trip, fix, there, 'km'));
+      });
+      assertDistance(trip, blocks.at(-1)!.driven / 1000);
+    }
+  });
+
+  test('switching the unit on the way changes nothing', () => {
+    for (const convert of [true, false]) {
+      const before = record(startingAt(placeFrom(fixes[0])), fixes.slice(0, 200));
+      const now = createLogbook(memoryStorage({ easylog_active_trip: before })).get();
+      assertDistance(record(switchUnit(now, 'mi', convert).activeTrip!, fixes.slice(200), { unit: 'mi' }), KM / KM_PER_MILE);
+    }
   });
 
   test('the route leads from the start to the end', () => {
@@ -191,6 +216,16 @@ describe('ending a trip', () => {
     assert.deepEqual(ended.endLocation, stop.location);
     assert.deepEqual(ended.routeCoordinates, trip.routeCoordinates);
     assert.equal(ended.recording, undefined);
+  });
+
+  test('a phone that slept until the car was parked counts the way there', () => {
+    let [driving, recent] = [startingAt(placeFrom(fixes[0])), NO_FIXES];
+    for (const fix of [...fixes.slice(0, 60), fixes.at(-1)!]) ({ trip: driving, recent } = recordFix(driving, fix, recent, 'km'));
+    assertDistance(driving, way[59].driven / 1000); // one position alone can be wrong
+    assert.ok(Math.abs(stopNow(driving, null, 'km', recent).km / KM - 1) <= 0.02);
+    // While Android counts, it says how far the drive went
+    const byAndroid = recordAndroidDistance(driving, 1, 'km');
+    assert.equal(stopNow(byAndroid, null, 'km', recent).km, byAndroid.distance);
   });
 
   test('the address of an earlier place is not taken over', () => {

@@ -244,6 +244,16 @@ class DriveTest {
     }
 
     @Test
+    fun `a phone that never knows its place exactly records the drive, too`() {
+        phone.setUpCars(*cars)
+        phone.connect(camry)
+        phone.drive(5.0, accuracy = 25f)
+        phone.disconnect(camry)
+        phone.wait(parked)
+        assertEquals(listOf("ABC123: 4.9"), phone.trips())
+    }
+
+    @Test
     fun `without the location all the time, a closed app records nothing and says why`() {
         shadowOf(phone.app).denyPermissions(ACCESS_BACKGROUND_LOCATION)
         phone.setUpCars(*cars)

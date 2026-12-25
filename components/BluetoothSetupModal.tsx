@@ -58,6 +58,7 @@ import { downloadFile } from '../services/download';
 import manifest from '../android_native/AndroidManifest.xml?raw';
 import receiver from '../android_native/CarBluetoothReceiver.kt?raw';
 import service from '../android_native/EasyLogTrackingService.kt?raw';
+import distance from '../android_native/DriveDistance.kt?raw';
 import activity from '../android_native/MainActivity.kt?raw';
 
 // The files of the Android app, as they are in the folder android_native
@@ -65,6 +66,7 @@ const ANDROID_FILES = {
   receiver: { name: 'CarBluetoothReceiver.kt', source: receiver },
   manifest: { name: 'AndroidManifest.xml', source: manifest },
   service: { name: 'EasyLogTrackingService.kt', source: service },
+  distance: { name: 'DriveDistance.kt', source: distance },
   activity: { name: 'MainActivity.kt', source: activity }
 };
 
@@ -1546,6 +1548,15 @@ export const BluetoothSetupModal: React.FC<BluetoothSetupModalProps> = ({
                       }`}
                     >
                       TrackingService.kt
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCodeSnippet('distance')}
+                      className={`flex-1 px-2 py-1 rounded-md font-semibold transition ${
+                        selectedCodeSnippet === 'distance' ? 'bg-white text-emerald-800 shadow-2xs font-bold' : 'text-gray-500'
+                      }`}
+                    >
+                      DriveDistance.kt
                     </button>
                     <button
                       type="button"

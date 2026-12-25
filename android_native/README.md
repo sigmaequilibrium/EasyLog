@@ -39,6 +39,7 @@ Unlike web browsers that cannot run background listeners when the phone is aslee
 | `AndroidManifest.xml` | Play Store permissions (`BLUETOOTH_CONNECT`, `FOREGROUND_SERVICE_LOCATION`, `ACCESS_BACKGROUND_LOCATION`) and component registrations. |
 | `CarBluetoothReceiver.kt` | Android BroadcastReceiver listening for Bluetooth connection/disconnection. |
 | `EasyLogTrackingService.kt` | Persistent background GPS tracking service with ongoing driving notification. |
+| `DriveDistance.kt` | Counts the kilometres of a drive from the positions, by the same rule as the web app. |
 | `MainActivity.kt` | Android Activity with hardware-accelerated WebView, Geolocation prompt handler, and JavaScriptInterface bridge. |
 
 ---
@@ -59,7 +60,7 @@ The address has to start with `https://`, and the phone has to trust the certifi
    - Package name: `com.easylog.app`
    - Language: Kotlin
    - Minimum SDK: API 24 or higher
-2. Copy `MainActivity.kt`, `CarBluetoothReceiver.kt`, and `EasyLogTrackingService.kt` into `app/src/main/java/com/easylog/app/`. Replace the `MainActivity.kt` that is there.
+2. Copy `MainActivity.kt`, `CarBluetoothReceiver.kt`, `EasyLogTrackingService.kt` and `DriveDistance.kt` into `app/src/main/java/com/easylog/app/`. Replace the `MainActivity.kt` that is there.
 3. Copy `AndroidManifest.xml` into `app/src/main/`. Replace the one that is there.
 4. Enter the address of your server in `MainActivity.kt`: see [The Server Address](#the-server-address).
 5. Start the app on your phone and follow [First Start](#first-start). Make a test drive before you publish.

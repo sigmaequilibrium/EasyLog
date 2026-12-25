@@ -86,10 +86,10 @@ class Phone {
     }
 
     /** Drives north at 50 km/h, with a position every two seconds. The service counts 98.5 % of it, from the first position on. */
-    fun drive(km: Double) = repeat((km * 1000 / 28).toInt()) {
+    fun drive(km: Double, accuracy: Float = 5f) = repeat((km * 1000 / 28).toInt()) {
         wait(Duration.ofSeconds(2))
         latitude += 28 / 110_922.0
-        report(position())
+        report(position(accuracy))
     }
 
     /** Waits at a traffic light. */

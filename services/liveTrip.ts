@@ -1,5 +1,5 @@
 import { LocationPoint, Trip, TripStop } from '../types';
-import { CountedPlace, countFix, Fix, MAX_FIX_ACCURACY, metresBetween, RecentFixes } from './driveDistance';
+import { atEnd, CountedPlace, countFix, DriveDistance, Fix, metresBetween, NO_FIXES, RecentFixes } from './driveDistance';
 import { coordinateText, isPlaceholderAddress, MAX_PLACE_ACCURACY } from './gpsService';
 import { classifyTrip } from './locationConfigService';
 import { isKnownPlace, locationOf, withAddress, withoutPlace } from './tripLocations';
@@ -53,7 +53,7 @@ const withStartPlace = (trip: Trip, fix: Fix): Trip => {
   return { ...withAddress(trip, 'start', address, placeFrom(fix)), routeCoordinates: [[fix.latitude, fix.longitude]] };
 };
 
-const countedPlaceOf = (trip: Trip, fix: Fix, km: number): CountedPlace | null => {
+const countedPlaceOf = (trip: Trip, km: number): CountedPlace | null => {
   if (trip.recording?.countedTo) return trip.recording.countedTo;
   const route = trip.routeCoordinates ?? [];
   if (km > 0) {
@@ -64,10 +64,18 @@ const countedPlaceOf = (trip: Trip, fix: Fix, km: number): CountedPlace | null =
   }
   const start = locationOf(trip, 'start');
   if (!isExactPlace(start)) return null;
-  // Inside the circle of a rough start, a better position says where the car is, not how far it went
-  if ((start.accuracy ?? 0) > MAX_FIX_ACCURACY && metresBetween(start, fix) <= start.accuracy!) return null;
-  return { latitude: start.latitude, longitude: start.longitude, time: Date.parse(start.timestamp ?? trip.start.timestamp), km };
+  const { latitude, longitude, accuracy, timestamp } = start;
+  return { latitude, longitude, accuracy, time: Date.parse(timestamp ?? trip.start.timestamp), km };
 };
+
+// Another window can have counted on in the meantime. Both get the same positions, so this one goes on from where the
+// other one has counted to, and nothing counts twice.
+function countOn(km: number, counted: CountedPlace | null, recent: RecentFixes, fix: Fix): DriveDistance {
+  if (!recent.counted || recent.counted.time === counted?.time) return countFix({ ...recent, km, counted }, fix);
+  const own = countFix({ ...recent, km, counted: recent.counted }, fix);
+  const there = own.trusted.find(({ time }) => time === counted?.time);
+  return there ? { ...own, km, counted, countedWay: there.way } : countFix({ ...NO_FIXES, km, counted }, fix);
+}
 
 /**
  * Takes in a position from the phone: it can be the start, and it moves the distance and the route on.
@@ -83,9 +91,8 @@ export function recordFix(
   if (!(fix.accuracy > 0 && fix.accuracy <= MAX_PLACE_ACCURACY)) return { trip, recent };
   const started = withStartPlace(trip, fix);
   const km = toKm(started.distance || 0, unit);
-  const counted = countedPlaceOf(started, fix, km);
-  const drive = countFix({ ...recent, km, counted }, fix);
-  const next = { trusted: drive.trusted, doubtful: drive.doubtful };
+  const counted = countedPlaceOf(started, km);
+  const drive = countOn(km, counted, recent, fix);
 
   let recorded = started;
   if (!isCountedByAndroid && drive.km > km) recorded = { ...recorded, distance: fromKm(drive.km, unit) };
@@ -97,7 +104,7 @@ export function recordFix(
     const { latitude, longitude } = drive.counted;
     recorded = { ...recorded, routeCoordinates: [...(recorded.routeCoordinates ?? []), [latitude, longitude]] };
   }
-  return { trip: recorded, recent: next };
+  return { trip: recorded, recent: drive };
 }
 
 /** Android records from the moment the car connects. A driver who taps Start within this distance means the whole drive. */
@@ -163,14 +170,19 @@ export function takeOverCarTrip(running: Trip, own: Trip): Trip {
   };
 }
 
-/** The end of a running trip, if it ends now where the phone is. */
-export const stopNow = (trip: Trip, place: LocationPoint | null, unit: DistanceUnit): TripStop => ({
-  time: new Date().toISOString(),
-  km: toKm(trip.distance || 0, unit),
-  routePoints: trip.routeCoordinates?.length ?? 0,
-  // The address belongs to an earlier place. The one of this place is looked up later.
-  location: isExactPlace(place) ? { ...place, address: coordinateText(place.latitude, place.longitude) } : undefined
-});
+/** The end of a running trip, if it ends now where the phone is. `recent` is what the counting remembers of the drive. */
+export const stopNow = (trip: Trip, place: LocationPoint | null, unit: DistanceUnit, recent = NO_FIXES): TripStop => {
+  const km = toKm(trip.distance || 0, unit);
+  const { android, countedTo } = trip.recording ?? {};
+  const isCountedHere = !android && !!countedTo && recent.counted?.time === countedTo.time;
+  return {
+    time: new Date().toISOString(),
+    km: isCountedHere ? atEnd({ ...recent, km, counted: countedTo }).km : km,
+    routePoints: trip.routeCoordinates?.length ?? 0,
+    // The address belongs to an earlier place. The one of this place is looked up later.
+    location: isExactPlace(place) ? { ...place, address: coordinateText(place.latitude, place.longitude) } : undefined
+  };
+};
 
 /** Marks the car's Bluetooth as gone. */
 export const withCarGone = (trip: Trip, carGone: TripStop): Trip => ({ ...trip, recording: { ...trip.recording, carGone } });

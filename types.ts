@@ -53,7 +53,7 @@ export interface TripStop {
 /** What the recording of a running trip goes on from after a reload. A finished trip does not have it. */
 export interface TripRecording {
   /** The place up to which the distance is counted, and the kilometres up to there */
-  countedTo?: { latitude: number; longitude: number; time: number; km: number };
+  countedTo?: { latitude: number; longitude: number; accuracy?: number; time: number; km: number };
   /** What the Android app's own recording has counted, and the kilometres of the trip before it. It begins at 0 whenever the car connects. */
   android?: { km: number; kmBefore: number };
   /** Set while the car's Bluetooth is gone. The trip ends there, unless the car comes back during the grace period. */

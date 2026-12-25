@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { cutOff, dialog, expect, test } from './app';
 
 for (const [name, tab] of [['Tasker', /Tasker/], ['iPhone', /iPhone/], ['Samsung', /Samsung/]] as const) {
@@ -31,11 +31,12 @@ for (const width of [320, 360, 390]) {
     }
 
     await dialog(page).getByRole('button', { name: /Native/ }).first().click();
-    for (const [name, file] of [['CarBluetoothReceiver.kt'], ['AndroidManifest.xml'], ['TrackingService.kt', 'EasyLogTrackingService.kt'], ['MainActivity.kt']]) {
-      const button = dialog(page).getByRole('button', { name });
-      expect(await cutOff(button), name).toBe(0);
+    // Every file of the folder is there. The Android app cannot be built without one of them.
+    for (const file of (await readdir('android_native')).filter(name => name !== 'README.md')) {
+      const button = dialog(page).getByRole('button', { name: file.replace('EasyLogTracking', 'Tracking') });
+      expect(await cutOff(button), file).toBe(0);
       await button.click();
-      expect(await dialog(page).locator('pre').textContent()).toBe(await readFile(`android_native/${file ?? name}`, 'utf8'));
+      expect(await dialog(page).locator('pre').textContent(), file).toBe(await readFile(`android_native/${file}`, 'utf8'));
     }
   });
 }

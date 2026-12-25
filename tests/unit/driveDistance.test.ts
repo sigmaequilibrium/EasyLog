@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { countFix, NO_FIXES, type DriveDistance, type Fix } from '../../services/driveDistance';
-import { drive, parked, positionsOf, straight, WAYS, type Phone, type Second } from '../support/drive';
+import { atEnd, countFix, NO_FIXES, type DriveDistance, type Fix } from '../../services/driveDistance';
+import { drive, parked, positionsOf, sharedDrives, straight, walkAround, WAYS, type Phone, type Second } from '../support/drive';
 
 const START: DriveDistance = { km: 0, counted: null, ...NO_FIXES };
 
@@ -15,11 +15,26 @@ const count = (fixes: Fix[], from = START): DriveDistance =>
 
 const metres = (fixes: Fix[]) => count(fixes).km * 1000;
 
-/** The user's phone may lose 2 percent of a drive or add 2 percent to it. */
-const assertCounted = (counted: number, driven: number, label = '') => {
+/** A phone may add 2 percent to a drive or lose 2 percent of it, a worse one some more. */
+const assertCounted = (counted: number, driven: number, label = '', mostLost = 2) => {
   const percent = (counted / driven - 1) * 100;
-  assert.ok(Math.abs(percent) <= 2, `${label} ${counted.toFixed(0)} m counted for ${driven.toFixed(0)} m: ${percent.toFixed(2)} %`);
+  assert.ok(percent <= 2 && percent >= -mostLost, `${label} ${counted.toFixed(0)} m counted for ${driven.toFixed(0)} m: ${percent.toFixed(2)} %`);
 };
+
+describe('the drives that the Android service counts, too', () => {
+  for (const { name, really, counted, reports } of sharedDrives()) {
+    test(name, () => {
+      const drive = reports.reduce<DriveDistance>((before, report) => {
+        const after = report === 'restart' ? { ...before, ...NO_FIXES } : countFix(before, report);
+        assert.ok(after.km >= before.km, `${after.km} after ${before.km}`);
+        return after;
+      }, START);
+      const here = (atEnd(drive).km * 1000) / 0.985;
+      assert.ok(Math.abs(here - counted) < 0.06, `${here} m here, ${counted} m there`);
+      assert.ok(Math.abs(counted - really) <= 0.03 * really + 5, `${counted} m counted for ${really} m`);
+    });
+  }
+});
 
 const phones: [string, Phone][] = [
   ['exact positions', {}],
@@ -124,5 +139,70 @@ describe('a wrong position', () => {
   test('one without an accuracy, or with a rough one, changes nothing', () => {
     const drive = count(fixes.slice(0, 50));
     for (const accuracy of [NaN, 0, 18.1, 2500]) assert.equal(countFix(drive, { ...far(fixes[50]), accuracy }), drive);
+  });
+});
+
+describe('a phone that is never exact', () => {
+  for (const [accuracy, noise] of [[25, 6], [60, 15]]) {
+    test(`positions that are ${accuracy} m off at most`, () => {
+      for (const hasSpeed of [true, false]) {
+        for (const kmh of [50, 100]) {
+          const way = straight(kmh);
+          assertCounted(metres(positionsOf(way, { accuracy, noise, hasSpeed })), way.at(-1)!.driven, `${kmh} km/h, ${hasSpeed}`, 6);
+        }
+      }
+    });
+  }
+});
+
+describe('a phone with a wrong speed', () => {
+  const wrong: [string, (speed: number) => number][] = [
+    ['always 0', () => 0],
+    ['in km/h instead of metres per second', speed => speed * 3.6],
+    ['half too high', speed => speed * 1.5],
+    ['a third too low', speed => speed * 0.67]
+  ];
+  for (const [name, change] of wrong) {
+    test(name, () => {
+      for (const [wayName, way] of Object.entries(WAYS)) {
+        const fixes = positionsOf(way, { noise: 2 }).map(fix => ({ ...fix, speed: change(fix.speed!) }));
+        assertCounted(metres(fixes), way.at(-1)!.driven, wayName, 5);
+      }
+    });
+  }
+});
+
+describe('nobody drives', () => {
+  test('a driver who walks around the car adds almost nothing', () => {
+    for (const hasSpeed of [true, false]) {
+      for (let seed = 1; seed <= 5; seed++) {
+        const counted = metres(positionsOf(walkAround(900), { noise: 2, hasSpeed, seed }));
+        assert.ok(counted < 40, `${counted} m`);
+      }
+    }
+  });
+
+  test('a phone that moves the car to the other side of the houses adds nothing', () => {
+    const way = straight(50);
+    const moved = positionsOf(way, { noise: 1 }).map((fix, second) => (second < 100 ? fix : { ...fix, longitude: fix.longitude + 0.002 })); // 185 m
+    assertCounted(metres(moved), way.at(-1)!.driven);
+  });
+});
+
+describe('the end of a drive', () => {
+  const way = straight(100);
+  const fixes = positionsOf(way);
+  const [awake, parkedAt] = [count(fixes.slice(0, 40)), fixes.at(-1)!];
+
+  test('one position after the phone has slept counts, because no other one follows', () => {
+    const drive = countFix(awake, parkedAt);
+    assert.equal(drive.km, awake.km);
+    assertCounted(atEnd(drive).km * 1000, way.at(-1)!.driven);
+  });
+
+  test('one position that jumps away does not', () => {
+    const drive = count(fixes);
+    const far = { ...parkedAt, latitude: parkedAt.latitude + 0.02, time: parkedAt.time + 1000 };
+    assert.equal(atEnd(countFix(drive, far)).km, drive.km);
   });
 });

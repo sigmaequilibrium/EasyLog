@@ -15,7 +15,7 @@ import { TripVerificationModal } from './components/TripVerificationModal';
 import { OdometerCalibrationModal } from './components/OdometerCalibrationModal';
 import { CalibrationReminderBanner } from './components/CalibrationReminderBanner';
 import { ConfirmDialog, Question } from './components/ConfirmDialog';
-import { keepScreenOn, reverseGeocode, playTripStartTone, playTripEndTone, triggerHaptic, startBackgroundGpsKeepAlive, stopBackgroundGpsKeepAlive } from './services/gpsService';
+import { keepScreenOn, MAX_PLACE_ACCURACY, reverseGeocode, playTripStartTone, playTripEndTone, triggerHaptic, startBackgroundGpsKeepAlive, stopBackgroundGpsKeepAlive } from './services/gpsService';
 import { getStoredBluetoothConfig, saveBluetoothConfig, STORAGE_KEY_PASSENGER_MODE, syncWithNativeAndroidBridge, getTripTypeForVehicle, getVehicleForBluetoothDevice, STORAGE_KEY_BT_CONFIG, renameBluetoothVehicle } from './services/bluetoothService';
 import { getVehicleCalibrationStatus, getOverdueVehicles, renameCalibratedVehicle } from './services/odometerCalibrationService';
 import { closeTripStartedNotification, openFromNotification, sendCalibrationReminderNotification, sendTripEndedNotification, sendTripStartedNotification, sendTripVerificationNotification } from './services/pushNotificationService';
@@ -26,7 +26,7 @@ import { applyEdit, discardRunningTrip, lastOdometer, lastTrip, lightTrips, logb
 import { readSettings, restoreSettings, saveSetting, settingsChanged, useStoredSetting } from './services/settings';
 import { BackupFile, readBackupFile, restoreFrom, snapshotFile, storeFilePhotos, writeBackupFile } from './services/backupFile';
 import { addNativeDrives, isNextTripNow } from './services/nativeTrips';
-import { MAX_FIX_ACCURACY, NO_FIXES } from './services/driveDistance';
+import { NO_FIXES, RecentFixes } from './services/driveDistance';
 import { finishTrip, fixFrom, goOn, isExactPlace, isFalseStart, lastPlaceOf, nextPlace, recordAndroidDistance, recordFix, startByHand, stopNow, takeOverCarTrip, withCarGone, withoutRecording } from './services/liveTrip';
 import { clearPhotos } from './services/photoStore';
 import { fillMissingAddresses, findAddresses, findMissingAddresses, isMissingAddress } from './services/tripLocations';
@@ -222,6 +222,7 @@ export default function App() {
   const [currentGpsLocation, setCurrentGpsLocation] = useState<LocationPoint | null>(null);
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
   const [isStationary, setIsStationary] = useState<boolean>(false);
+  const recentFixes = useRef<RecentFixes>(NO_FIXES); // what the counting of the distance remembers of the drive
   const [isWakeLockActive, setIsWakeLockActive] = useState<boolean>(false);
 
   // Bluetooth & Passenger Protection State
@@ -502,7 +503,7 @@ export default function App() {
     void findStartAddress();
 
     // Geolocation Watcher
-    let recent = NO_FIXES;
+    recentFixes.current = NO_FIXES;
     let watchId: number | null = null;
     if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
       watchId = navigator.geolocation.watchPosition(
@@ -515,11 +516,11 @@ export default function App() {
 
           updateRunningTrip(gpsTripId, trip => {
             // While the Android foreground service records the drive, it tracks distance authoritatively
-            const recorded = recordFix(trip, fix, recent, unit, androidDistanceKm() !== null);
-            recent = recorded.recent;
+            const recorded = recordFix(trip, fix, recentFixes.current, unit, androidDistanceKm() !== null);
+            recentFixes.current = recorded.recent;
             return recorded.trip.startLocation === trip.startLocation ? recorded.trip : classifyTrip(recorded.trip);
           });
-          if (fix.accuracy <= MAX_FIX_ACCURACY) {
+          if (fix.accuracy <= MAX_PLACE_ACCURACY) {
             const lastMove = logbook.get().activeTrip?.recording?.countedTo?.time ?? startTime;
             setIsStationary(fix.time - lastMove > 180000);
           }
@@ -638,7 +639,7 @@ export default function App() {
     const trip = logbook.get().activeTrip ?? running;
     playTripEndTone();
     triggerHaptic('stop');
-    setEndingTrip({ id: trip.id, stop: trip.recording?.carGone ?? stopNow(trip, currentGpsLocation, unit) });
+    setEndingTrip({ id: trip.id, stop: trip.recording?.carGone ?? stopNow(trip, currentGpsLocation, unit, recentFixes.current) });
   };
 
   const handleResumeDriving = () => {
@@ -855,7 +856,7 @@ export default function App() {
 
     if (running.trackingMode === 'gps' && !running.recording?.carGone) {
       takeOverAndroidDistance(running.id, true);
-      updateRunningTrip(running.id, trip => withCarGone(trip, stopNow(trip, currentGpsLocation, unit)));
+      updateRunningTrip(running.id, trip => withCarGone(trip, stopNow(trip, currentGpsLocation, unit, recentFixes.current)));
     }
     // The driver is reviewing the trip. It ends with a tap on Save, and not while the driver is typing.
     if (showGpsEnd || pendingDisconnectTimerRef.current) return;

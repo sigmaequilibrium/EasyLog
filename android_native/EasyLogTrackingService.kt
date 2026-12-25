@@ -59,8 +59,7 @@ class EasyLogTrackingService : Service(), LocationListener {
         // Engine start & ignition crank protection: 35 seconds grace period
         const val DEFAULT_CRANK_GRACE_PERIOD_MS = 35_000L
 
-        // Limits for the positions that count: a rough or old one can be far away from the car
-        private const val MAX_ACCURACY_M = 18.0f
+        // An older position can be far away from the car
         private const val MAX_START_AGE_NS = 30_000_000_000L
 
         // Android starts a service that it has stopped again soon, or not at all
@@ -211,9 +210,7 @@ class EasyLogTrackingService : Service(), LocationListener {
     private var latestStartId = 0
     private var isTracking = false
     private var driveId: String = ""
-    private var totalDistanceKm = 0.0
-    private var lastLocation: Location? = null
-    private var isAfterInterruption = false
+    private var drive = DriveDistance()
     private var startLocation: Location? = null
     private var startTimestamp: Long = 0
     private var startAddress: String = ""
@@ -351,7 +348,7 @@ class EasyLogTrackingService : Service(), LocationListener {
 
     /** Starts a new drive, or goes on with an interrupted one. Returns false when Android does not allow it. */
     private fun startForegroundTracking(interrupted: JSONObject? = null): Boolean {
-        totalDistanceKm = interrupted?.getDouble("exactKm") ?: 0.0
+        drive = interrupted?.let { savedDistance(it) } ?: DriveDistance()
 
         // Show ongoing notification immediately
         val notification = buildTrackingNotification("Connected to $deviceName ($vehicleRego) • Tracking Drive")
@@ -368,12 +365,10 @@ class EasyLogTrackingService : Service(), LocationListener {
         startTimestamp = interrupted?.getLong("startMs") ?: System.currentTimeMillis()
         startAddress = interrupted?.getString("startAddress") ?: ""
         startLocation = interrupted?.let { savedLocation(it, "startLat", "startLon") }
-        lastLocation = interrupted?.let { savedLocation(it, "endLat", "endLon") }
-        isAfterInterruption = interrupted != null
 
         currentConnectedDeviceName = deviceName
         currentConnectedDeviceMac = deviceMac
-        currentDistanceKm = Math.round(totalDistanceKm * 100.0) / 100.0
+        currentDistanceKm = Math.round(drive.km * 100.0) / 100.0
         isTracking = true
         isTrackingActive = true // after the distance, so that the web app never takes the one of the last drive
 
@@ -385,15 +380,16 @@ class EasyLogTrackingService : Service(), LocationListener {
         }
 
         // Try to get immediate last known location from GPS or Network provider.
-        // An old or rough one would count as driven distance, so the first exact position is the start then.
+        // An old or rough one would count as driven distance, so the first position of the drive is the start then.
         try {
             val bestInitial = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
                 .mapNotNull { locationManager?.getLastKnownLocation(it) }
-                .filter { isExact(it) && SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < MAX_START_AGE_NS }
+                .filter { it.hasAccuracy() && it.accuracy <= DriveDistance.EXACT }
+                .filter { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < MAX_START_AGE_NS }
                 .maxByOrNull { it.elapsedRealtimeNanos }
 
             if (bestInitial != null && startLocation == null) {
-                lastLocation = bestInitial
+                drive = drive.countFix(fixFrom(bestInitial))
                 startAt(bestInitial)
             }
         } catch (e: SecurityException) {
@@ -406,14 +402,13 @@ class EasyLogTrackingService : Service(), LocationListener {
         return true
     }
 
-    private fun isExact(location: Location) = location.hasAccuracy() && location.accuracy <= MAX_ACCURACY_M
-
     private fun startAt(location: Location) {
         startLocation = location
+        startAddress = ""
         val id = driveId
         resolveAddressAsync(location.latitude, location.longitude) { addr ->
             disconnectHandler.post {
-                if (isTracking && driveId == id) {
+                if (isTracking && driveId == id && startLocation === location) {
                     startAddress = addr
                     saveActiveDrive()
                 }
@@ -458,62 +453,35 @@ class EasyLogTrackingService : Service(), LocationListener {
     override fun onLocationChanged(location: Location) {
         if (!isTracking) return
 
-        // 1. Accuracy Filter: Discard poor accuracy fixes (>18 meters) to eliminate satellite multi-path drift
-        if (!isExact(location)) {
-            Log.d(TAG, "Skipping inaccurate GPS fix (accuracy: ${location.accuracy}m)")
-            return
-        }
+        val before = drive
+        drive = before.countFix(fixFrom(location))
+        val counted = drive.counted ?: return
+        if (drive.km == before.km && counted == before.counted) return
 
-        if (startLocation == null) startAt(location)
-
-        if (lastLocation != null) {
-            val deltaMeters = lastLocation!!.distanceTo(location)
-            val timeDiffSec = (location.time - lastLocation!!.time) / 1000.0
-
-            // 2. Stationary / Crawl Filter:
-            // When waiting at traffic lights, idling, or in parking lots, GPS coordinates continuously jitter.
-            // Check both hardware GPS speed and calculated implied speed.
-            val currentSpeedMps = if (location.hasSpeed()) location.speed else if (timeDiffSec > 0) (deltaMeters / timeDiffSec).toFloat() else 0.0f
-            // The first position after an interruption also tells how far the car has come meanwhile, even if it stands still now.
-            val isStationary = currentSpeedMps < 0.95f && !isAfterInterruption // < 3.4 km/h
-            isAfterInterruption = false
-
-            // 3. Teleportation / Satellite Jump Filter:
-            // Discard impossible speeds (> 160 km/h) caused by cell tower hops or satellite re-acquisition
-            if (timeDiffSec > 0 && (deltaMeters / timeDiffSec) > 45.0) {
-                Log.w(TAG, "Discarded GPS teleportation jump of $deltaMeters m (${(deltaMeters / timeDiffSec) * 3.6} km/h)")
-                lastLocation = location
-                return
-            }
-
-            if (isStationary) {
-                // Vehicle stopped — smooth position reference without accumulating fake distance
-                lastLocation = location
-                return
-            }
-
-            // 4. Dynamic Movement Threshold & Jitter Suppression:
-            // Movement must exceed the accuracy uncertainty (at least 15m or 85% of accuracy radius)
-            // to prevent the zig-zag multi-path accumulation that causes tracked KMs to be higher than odometer.
-            val minDisplacement = Math.max(15.0f, location.accuracy * 0.85f)
-            if (deltaMeters >= minDisplacement) {
-                // Apply subtle road-curvature compensation (0.985) to eliminate high-frequency micro-jitter
-                val smoothedDistanceMeters = deltaMeters * 0.985
-                totalDistanceKm += (smoothedDistanceMeters / 1000.0)
-                lastLocation = location
-                // Saved first: the web app takes a lower distance than before for the one of another drive
-                saveActiveDrive()
-                currentDistanceKm = Math.round(totalDistanceKm * 100.0) / 100.0
-                updateTrackingNotification()
-            }
-        } else {
-            lastLocation = location
-        }
+        // The first position is the start of the drive. A much better one can still take its place until the car drives
+        if (counted.km == 0.0 && counted != before.counted) startAt(location)
+        // Saved first: the web app takes a lower distance than before for the one of another drive
+        saveActiveDrive()
+        currentDistanceKm = Math.round(drive.km * 100.0) / 100.0
+        updateTrackingNotification()
     }
+
+    private fun fixFrom(location: Location) = Fix(
+        latitude = location.latitude,
+        longitude = location.longitude,
+        accuracy = if (location.hasAccuracy()) location.accuracy.toDouble() else 0.0, // which does not count
+        speed = if (location.hasSpeed()) location.speed.toDouble() else null,
+        time = location.time
+    )
+
+    /** Where the car is. Null until the phone has reported a position that counts. */
+    private fun lastPlace(): Fix? = drive.atEnd().takeIf { it.counted != null }?.last
 
     /** Ends the drive and logs it. The service can record another one after that. */
     private fun finishDrive() {
+        drive = drive.atEnd()
         completeDrive(this, driveJson(), System.currentTimeMillis() - startTimestamp)
+        currentDistanceKm = Math.round(drive.km * 100.0) / 100.0
         isTracking = false
         isTrackingActive = false
         isDisconnectGraceActive = false
@@ -528,7 +496,7 @@ class EasyLogTrackingService : Service(), LocationListener {
 
         // The end address takes a few seconds, so it is added to the logged trip later
         val id = driveId
-        lastLocation?.let { end ->
+        lastPlace()?.let { end ->
             resolveAddressAsync(end.latitude, end.longitude) { addr ->
                 changeCompletedTrips(this) { trip -> if (trip.getString("id") == id) trip.put("endAddress", addr) else trip }
             }
@@ -566,6 +534,8 @@ class EasyLogTrackingService : Service(), LocationListener {
     /** The drive as the web app gets it if it ends now, and below that what the service needs to go on with it. */
     private fun driveJson(): JSONObject {
         val now = System.currentTimeMillis()
+        val distanceKm = drive.atEnd().km
+        val end = lastPlace()
         val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
@@ -575,25 +545,37 @@ class EasyLogTrackingService : Service(), LocationListener {
             put("vehicleReg", vehicleRego)
             put("deviceName", deviceName)
             put("macAddress", deviceMac)
-            put("distanceKm", Math.round(totalDistanceKm * 10.0) / 10.0)
+            put("distanceKm", Math.round(distanceKm * 10.0) / 10.0)
             put("startTime", isoFormat.format(Date(startTimestamp)))
             put("endTime", isoFormat.format(Date(now)))
             put("startLat", startLocation?.latitude ?: 0.0)
             put("startLon", startLocation?.longitude ?: 0.0)
             put("startAddress", if (startAddress.isNotEmpty()) startAddress else "Start Location")
-            put("endLat", lastLocation?.latitude ?: 0.0)
-            put("endLon", lastLocation?.longitude ?: 0.0)
+            put("endLat", end?.latitude ?: 0.0)
+            put("endLon", end?.longitude ?: 0.0)
             put("endAddress", "End Location")
             put("tripType", "work")
             put("notes", "Recorded hands-free via car Bluetooth ($deviceName)")
 
-            put("exactKm", totalDistanceKm)
+            put("exactKm", distanceKm)
             put("startMs", startTimestamp)
             put("savedMs", now)
-            put("lastFixMs", lastLocation?.time ?: 0L)
+            put("lastFixMs", end?.time ?: 0L)
+            put("counted", drive.counted?.let {
+                JSONObject().put("latitude", it.latitude).put("longitude", it.longitude).put("accuracy", it.accuracy).put("time", it.time).put("km", it.km)
+            })
             put("isCarGone", isDisconnectGraceActive)
             put("bootCount", bootCount(this@EasyLogTrackingService))
         }
+    }
+
+    /** How far a saved drive is counted. An older version saved only its last position, and counted up to there. */
+    private fun savedDistance(saved: JSONObject): DriveDistance {
+        val km = saved.getDouble("exactKm")
+        val counted = saved.optJSONObject("counted")?.let {
+            CountedPlace(it.getDouble("latitude"), it.getDouble("longitude"), it.getDouble("accuracy"), it.getLong("time"), it.getDouble("km"))
+        }
+        return DriveDistance(km, counted ?: savedLocation(saved, "endLat", "endLon")?.let { CountedPlace(it.latitude, it.longitude, 0.0, it.time, km) })
     }
 
     private fun saveActiveDrive() {
@@ -675,7 +657,7 @@ class EasyLogTrackingService : Service(), LocationListener {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val distFormatted = String.format(Locale.US, "%.1f", totalDistanceKm)
+        val distFormatted = String.format(Locale.US, "%.1f", drive.km)
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("🚗 EasyLog Drive Active • ${distFormatted} km")
@@ -690,7 +672,7 @@ class EasyLogTrackingService : Service(), LocationListener {
 
     private fun updateTrackingNotification() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        val distFormatted = String.format(Locale.US, "%.1f", totalDistanceKm)
+        val distFormatted = String.format(Locale.US, "%.1f", drive.km)
         val notification = buildTrackingNotification("Vehicle: $vehicleRego • ${distFormatted} km tracked")
         nm?.notify(NOTIFICATION_ID, notification)
     }

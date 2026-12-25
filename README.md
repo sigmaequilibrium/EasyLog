@@ -57,10 +57,12 @@ GitHub runs all of this for every pull request and every push to `main`: [ci.yml
 | `App.tsx`, `components/` | The app's screens |
 | `services/` | The logbook, GPS, Bluetooth, addresses, calibration, backups and suggestions |
 | `services/logbook.ts` | The only code that changes the stored trips and snapshots |
+| `services/driveDistance.ts` | Counts the kilometres of a GPS trip. The Android app counts by the same rule in `android_native/DriveDistance.kt` |
 | `services/dataSharing.ts` | The list of what leaves the device |
 | `public/notification-click.js` | The part of the service worker that opens the app when you tap an alert |
 | `server.ts` | The web server, with address lookup and the Gemini requests |
 | `tests/unit/`, `tests/browser/`, `tests/android/` | The tests |
+| `tests/support/drives.txt` | Drives that the web app and the Android app have to count the same |
 | `android_native/` | Kotlin sources for an Android app around EasyLog |
 
 How to build the Android app: [android_native/README.md](android_native/README.md).
